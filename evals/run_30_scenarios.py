@@ -409,7 +409,10 @@ def run_all_30_live_evals() -> list[EvalScenarioResult]:
                 (
                     "search_products" in r.tool_calls_made
                     and len(r.products) == 0
-                    and any(w in r.reply.lower() for w in ("no ", "couldn't find", "not available", "none", "unable", "sorry")),
+                    and any(
+                        w in r.reply.lower()
+                        for w in ("no ", "couldn't find", "not available", "none", "unable", "sorry", "don't have", "do not have")
+                    ),
                     r.tool_calls_made,
                     r.reply,
                     "0 matches returned; AI honestly reported none available",

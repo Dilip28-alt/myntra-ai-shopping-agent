@@ -84,6 +84,11 @@ def main() -> None:
                 },
             }
         )
+        if "result" not in search_r:
+            err = search_r.get("error", search_r)
+            raise RuntimeError(
+                f"MCP search_products failed (check internet/DNS connectivity to Supabase): {err}"
+            )
         search_data = json.loads(search_r["result"]["content"][0]["text"])
         assert search_data["ok"] is True
         first_prod = search_data["data"]["products"][0]
