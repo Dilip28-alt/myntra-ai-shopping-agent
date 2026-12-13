@@ -68,6 +68,8 @@ class Settings:
     # Phase 3/4 Outbound & Inbound Email settings
     resend_api_key: str = ""
     brevo_api_key: str = ""
+    gmail_relay_url: str = ""
+    gmail_relay_secret: str = ""
     email_from: str = "Myntra AI Shopping <noreply@myntra-ai-demo.local>"
     email_reply_to_domain: str = ""
     app_base_url: str = "http://localhost:5173"
@@ -108,6 +110,8 @@ def get_settings() -> Settings:
         jwt_expire_minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "1440")),
         resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
         brevo_api_key=os.getenv("BREVO_API_KEY", "").strip(),
+        gmail_relay_url=os.getenv("GMAIL_RELAY_URL", "").strip(),
+        gmail_relay_secret=os.getenv("GMAIL_RELAY_SECRET", "").strip(),
         email_from=os.getenv(
             "EMAIL_FROM",
             os.getenv("SMTP_FROM_EMAIL", "Myntra AI Shopping <noreply@myntra-ai-demo.local>"),

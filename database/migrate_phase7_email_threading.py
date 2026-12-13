@@ -45,7 +45,7 @@ MIGRATION_STATEMENTS = [
         ADD COLUMN IF NOT EXISTS last_message_id VARCHAR(255),
         ADD COLUMN IF NOT EXISTS references_chain TEXT;
     """,
-    # 4. Allow 'brevo' alongside 'log', 'smtp', 'resend' in provider check constraint
+    # 4. Allow 'brevo' and 'gmail_relay' alongside 'log', 'smtp', 'resend' in provider check constraint
     """
     ALTER TABLE email_notifications
         DROP CONSTRAINT IF EXISTS ck_email_notifications_valid_provider;
@@ -53,7 +53,7 @@ MIGRATION_STATEMENTS = [
     """
     ALTER TABLE email_notifications
         ADD CONSTRAINT ck_email_notifications_valid_provider
-        CHECK (provider IN ('log', 'smtp', 'resend', 'brevo'));
+        CHECK (provider IN ('log', 'smtp', 'resend', 'brevo', 'gmail_relay'));
     """,
     # 5. Indexes for fast thread lookup
     """

@@ -47,6 +47,7 @@ VALID_EMAIL_PROVIDERS = (
     "smtp",
     "resend",
     "brevo",
+    "gmail_relay",
 )
 
 VALID_RETURN_CONV_STATES = (
@@ -108,7 +109,7 @@ class EmailNotification(Base):
             name="ck_email_notifications_valid_status",
         ),
         CheckConstraint(
-            "provider IN ('log', 'smtp', 'resend', 'brevo')",
+            "provider IN ('log', 'smtp', 'resend', 'brevo', 'gmail_relay')",
             name="ck_email_notifications_valid_provider",
         ),
         Index("idx_email_notifications_customer_id", "customer_id"),

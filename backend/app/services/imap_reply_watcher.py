@@ -82,7 +82,7 @@ def sync_gmail_inbound_replies(db: Session, *, max_messages: int = 15) -> dict[s
     are configured (IMAP port 993 is open even on Render Free Tier).
     """
     settings = get_settings()
-    if settings.email_mode not in ("smtp", "resend", "brevo") or not settings.smtp_user or not settings.smtp_password:
+    if settings.email_mode not in ("smtp", "resend", "brevo", "gmail_relay") or not settings.smtp_user or not settings.smtp_password:
         return {
             "synced": False,
             "checked": 0,
@@ -200,7 +200,7 @@ def start_imap_watcher_if_configured() -> None:
         return
     settings = get_settings()
     if (
-        settings.email_mode not in ("smtp", "resend", "brevo")
+        settings.email_mode not in ("smtp", "resend", "brevo", "gmail_relay")
         or not _resolve_imap_host()
         or not settings.smtp_user
         or not settings.smtp_password

@@ -503,6 +503,91 @@ def _deliver_via_brevo(
         )
 
 
+def _deliver_via_gmail_relay(
+    *,
+    recipient: str,
+    subject: str,
+    text_body: str,
+    html_body: str | None,
+    reply_to: str | None,
+    correlation_tag: str | None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+) -> DeliveryAttemptResult:
+    """
+    Send a real email over HTTPS (port 443) via a private Google Apps Script Gmail relay.
+    Works on Render Free Tier (where SMTP ports 25/465/587 are blocked) while sending
+    directly from the store's real Gmail account with genuine Google SPF/DKIM/DMARC.
+    """
+    settings = get_settings()
+    missing: list[str] = []
+    if not settings.gmail_relay_url:
+        missing.append("GMAIL_RELAY_URL")
+    if not settings.gmail_relay_secret:
+        missing.append("GMAIL_RELAY_SECRET")
+    if missing:
+        return DeliveryAttemptResult(
+            provider="gmail_relay",
+            delivery_status="FAILED",
+            is_simulated=False,
+            error_message=f"Missing Gmail relay configuration: {', '.join(missing)}.",
+        )
+
+    sender_name, _ = parseaddr(settings.email_from or "")
+    payload: dict[str, Any] = {
+        "secret": settings.gmail_relay_secret,
+        "to": recipient,
+        "subject": subject,
+        "text": text_body,
+        "html": html_body or "",
+        "sender_name": (sender_name or "Myntra AI Shopping").strip(),
+        "reply_to": reply_to or settings.smtp_user or "",
+        "correlation_tag": correlation_tag or "",
+        "in_reply_to": in_reply_to or "",
+        "references": references or "",
+    }
+
+    try:
+        response = httpx.post(
+            settings.gmail_relay_url,
+            json=payload,
+            follow_redirects=True,
+            timeout=25.0,
+        )
+        if 200 <= response.status_code < 300:
+            data = response.json() if response.content else {}
+            if data.get("ok"):
+                return DeliveryAttemptResult(
+                    provider="gmail_relay",
+                    delivery_status="SENT",
+                    is_simulated=False,
+                    provider_message_id=str(data.get("id") or make_msgid(domain="gmail.com")),
+                    sent_at=datetime.now(timezone.utc),
+                )
+            err_msg = str(data.get("error") or response.text[:300])
+            return DeliveryAttemptResult(
+                provider="gmail_relay",
+                delivery_status="FAILED",
+                is_simulated=False,
+                error_message=f"Gmail relay rejected request: {err_msg}",
+            )
+        return DeliveryAttemptResult(
+            provider="gmail_relay",
+            delivery_status="FAILED",
+            is_simulated=False,
+            error_message=f"Gmail relay HTTP {response.status_code}: {response.text[:300]}",
+        )
+    except Exception as exc:
+        safe_err = _sanitize_smtp_error(exc, settings.gmail_relay_secret)
+        logger.warning("Gmail relay error for %s: %s", recipient, safe_err)
+        return DeliveryAttemptResult(
+            provider="gmail_relay",
+            delivery_status="FAILED",
+            is_simulated=False,
+            error_message=f"Gmail relay exception: {safe_err}",
+        )
+
+
 def _deliver_via_smtp(
     *,
     recipient: str,
@@ -659,6 +744,17 @@ def _dispatch_email(
             in_reply_to=in_reply_to,
             references=references,
         )
+    if mode == "gmail_relay":
+        return _deliver_via_gmail_relay(
+            recipient=recipient,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            reply_to=reply_to,
+            correlation_tag=correlation_tag,
+            in_reply_to=in_reply_to,
+            references=references,
+        )
     if mode == "brevo":
         return _deliver_via_brevo(
             recipient=recipient,
@@ -717,7 +813,11 @@ def record_and_send_email(
             return EmailNotificationOut.model_validate(existing)
 
     settings = get_settings()
-    active_provider = settings.email_mode if settings.email_mode in ("resend", "brevo", "smtp", "log") else "log"
+    active_provider = (
+        settings.email_mode
+        if settings.email_mode in ("resend", "brevo", "gmail_relay", "smtp", "log")
+        else "log"
+    )
     norm_in_reply_to = _normalize_message_id(in_reply_to)
     norm_references = _build_references_chain(references, norm_in_reply_to)
 
