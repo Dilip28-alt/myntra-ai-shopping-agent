@@ -98,4 +98,7 @@ async def inbound_email_webhook(
         body=body_text,
         source="webhook",
         require_signed_tag=True,
+        message_id=payload.message_id,
+        in_reply_to=payload.in_reply_to,
+        references=payload.references,
     )

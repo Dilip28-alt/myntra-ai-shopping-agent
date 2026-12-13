@@ -121,19 +121,19 @@ def sync_gmail_inbound_replies(db: Session, *, max_messages: int = 15) -> dict[s
                 from_header = _decode_mime_header(parsed.get("From"))
                 to_header = _decode_mime_header(parsed.get("To"))
                 message_id = (parsed.get("Message-ID") or f"imap-{uid.decode()}").strip()
+                in_reply_to_hdr = _decode_mime_header(parsed.get("In-Reply-To")) or None
+                references_hdr = _decode_mime_header(parsed.get("References")) or None
                 auto_header = parsed.get("X-Myntra-Order-Ref")
 
                 is_reply_subject = subject.lower().startswith("re:") or subject.lower().startswith("fwd:")
                 if auto_header and not is_reply_subject:
                     continue
-                if "onboarding@resend.dev" in from_header.lower() and not is_reply_subject:
-                    continue
-                if not is_reply_subject:
+                if not is_reply_subject and not in_reply_to_hdr:
                     # Only treat explicit replies to order emails as inbound return messages
                     continue
 
                 body = _extract_plain_text_body(parsed)
-                if "MYN-" not in subject and "order" not in subject.lower() and "return" not in body.lower():
+                if "MYN-" not in subject and "order" not in subject.lower() and "return" not in body.lower() and not in_reply_to_hdr:
                     continue
 
                 result = process_two_step_inbound_email(
@@ -145,6 +145,9 @@ def sync_gmail_inbound_replies(db: Session, *, max_messages: int = 15) -> dict[s
                     body=body,
                     source="imap",
                     require_signed_tag=False,
+                    message_id=message_id,
+                    in_reply_to=in_reply_to_hdr,
+                    references=references_hdr,
                 )
                 if result.status in ("AWAITING_REASON", "RETURN_CREATED", "REJECTED", "DUPLICATE"):
                     # Mark processed customer reply as Seen so it's not scanned repeatedly

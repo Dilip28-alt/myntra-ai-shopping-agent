@@ -1,0 +1,114 @@
+# Project 2 — What Broke and How I Fixed It (`PROJECT2_ISSUES_AND_FIXES.md`)
+
+This document records the **actual engineering issues** encountered while building, integrating, deploying, and testing the Myntra AI Shopping Agent, along with root causes, fixes applied, changed files, verification performed, and honest remaining known limitations.
+
+---
+
+## Issue 1: Supabase Session Mode Connection Exhaustion (`EMAXCONNSESSION`) & Transient DNS Drops
+
+- **Problem encountered:** Running backend tests, Admin Dashboard polling, and the local server simultaneously triggered `psycopg2.OperationalError` (`Max client connections reached` on Supabase Session Mode port `5432`) and unhandled HTTP `500` stack traces whenever Windows DNS briefly dropped.
+- **Root cause:**
+  1. Supabase Session Pooler (`pooler.supabase.com:5432`) caps total concurrent clients at 15 across the entire project.
+  2. `database.py` lacked TCP keepalives and pool recycling, and FastAPI had no exception handler for SQLAlchemy `OperationalError`.
+  3. The frontend polled `/api/chat/sessions/.../messages` even while browser tabs were hidden in the background.
+- **How it was fixed:**
+  1. Updated `normalize_database_url()` in `backend/app/config.py` to automatically rewrite `pooler.supabase.com:5432/` to Supavisor Transaction Mode `pooler.supabase.com:6543/` (supports 200+ concurrent clients).
+  2. Configured a compact warm pool (`pool_size=2, max_overflow=3, pool_pre_ping=True, pool_recycle=120`) with TCP keepalives in `backend/app/database.py`.
+  3. Added a clean `OperationalError` handler returning HTTP `503 DATABASE_UNAVAILABLE` in `backend/app/main.py`.
+  4. Updated `frontend/src/App.jsx` to pause background polling when `document.hidden` is true.
+- **Files changed:** `backend/app/config.py`, `backend/app/database.py`, `backend/app/main.py`, `frontend/src/App.jsx`.
+- **Tests performed:** Verified live Supabase queries, concurrent last-stock checkout tests, and full pytest suite without connection exhaustion.
+
+---
+
+## Issue 2: Render Deployment Hit Gemini `400: User location is not supported for the API use`
+
+- **Problem encountered:** After deploying the FastAPI backend on Render and the React frontend on Vercel, login and PostgreSQL worked, but sending a chat message failed with `Gemini AI service error (400): User location is not supported for the API use.`
+- **Root cause:** The initial Render Web Service was created in a region (Frankfurt/Singapore) whose outbound cloud IP ranges are geo-blocked by the Google Gemini Developer API. Additionally, `render.yaml` did not pin a US region and `main.py` had no `GET /` / `HEAD /` route for Render's default root probe.
+- **How it was fixed:**
+  1. Recreated the Render Web Service in **Oregon (US West)** (`region: oregon` pinned in `render.yaml`).
+  2. Added `GET /` and `HEAD /` health root endpoints in `backend/app/main.py`.
+  3. Added dynamic Vercel CORS support (`APP_BASE_URL`, `CORS_ORIGINS`, `https://*.vercel.app`) and `frontend/vercel.json` SPA rewrites.
+- **Files changed:** `render.yaml`, `backend/app/main.py`, `frontend/src/api/client.js`, `frontend/vercel.json`, `docs/DEPLOYMENT.md`.
+- **Tests performed:** Verified `POST /api/chat`, `POST /api/cart/items`, and `POST /api/orders/checkout/initiate` returning HTTP `200 OK` live between `myntra-ai-shopping-agent.vercel.app` and `myntra-ai-shopping-agent.onrender.com`.
+
+---
+
+## Issue 3: Customer Emails Failed With Resend `403` and Used Sandbox Sender `onboarding@resend.dev`
+
+- **Problem encountered:** Orders `#148`–`#151` logged `FAILED` in `email_notifications` with `Resend HTTP 403: The gmail.com domain is not verified`. A temporary fallback to `onboarding@resend.dev` violated the requirement to never use Resend's sandbox sender for customer-facing outgoing emails (and Resend's sandbox sender cannot email arbitrary second customer Gmail accounts).
+- **Root cause:**
+  1. Resend forbids sending from `@gmail.com` without DNS verification (impossible on `gmail.com`).
+  2. Outgoing email needed to use real **Gmail SMTP** (`smtp.gmail.com:587` with TLS and a Gmail App Password) with clear missing-credential errors and zero secret leakage.
+- **How it was fixed:**
+  1. Removed the `onboarding@resend.dev` fallback completely from `backend/app/services/email_service.py` and explicitly blocked `onboarding@resend.dev` from being used as a customer-facing sender.
+  2. Hardened `_deliver_via_smtp()` to enforce TLS (`STARTTLS`), SMTP authentication, explicit missing-variable diagnostics (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM`), password redaction in logs/DB errors, and sender-domain RFC-5322 `Message-ID` generation.
+  3. Updated `.env.example` with clean Gmail SMTP placeholders only.
+- **Files changed:** `backend/app/services/email_service.py`, `.env.example`, `tests/test_phase7_smtp_and_threading.py`.
+- **Tests performed:** Passed `test_onboarding_resend_sender_is_blocked`, `test_smtp_missing_credentials_and_no_secret_leak`, and live Gmail SMTP delivery verification.
+
+---
+
+## Issue 4: Missing `In-Reply-To` / `References` Email Threading, Weak Invalid-Reason Filtering & IMAP Watcher Mode Gate
+
+- **Problem encountered:**
+  1. Outbound return prompts and confirmations did not include RFC-5322 `In-Reply-To` and `References` headers, causing some email clients to split return replies into separate threads and preventing conversation lookup when customers edited the subject line.
+  2. Step 2 of email returns only checked `len(fresh_reply) < 5`, allowing junk text like `"?????"` or `"hello"` to trigger a return.
+  3. `imap_reply_watcher.py` only scanned `UNSEEN` emails (missing replies if the customer opened the thread before the 20s poll) and previously crashed in `_normalize_message_id()` when passed whitespace-only strings (`IndexError`).
+- **Root cause:**
+  1. `email_return_conversations` and `email_notifications` had no columns to store thread `Message-ID` chains.
+  2. `is_valid_return_reason()` did not exist to reject punctuation/digits/filler replies.
+  3. `_normalize_message_id()` indexed `.splitlines()[0]` before checking if `raw.strip()` was empty.
+- **How it was fixed:**
+  1. Added non-destructive migration `database/migrate_phase7_email_threading.py` adding `in_reply_to_message_id`, `references_header`, `thread_root_message_id`, `last_message_id`, and `references_chain`.
+  2. Propagated `In-Reply-To` and `References` across `_deliver_via_smtp()`, `record_and_send_email()`, `retry_email_notification_service()`, `start_return_service()`, `imap_reply_watcher.py`, and `POST /api/emails/inbound-webhook`.
+  3. Added thread-header correlation lookup (`In-Reply-To` / `References`) scoped to the authenticated customer, plus `is_valid_return_reason()` rejecting blank, filler, numeric-only, or punctuation-only replies.
+  4. Fixed `_normalize_message_id()` whitespace guard and switched IMAP polling to `(BODY.PEEK[])` on recent inbox replies with PostgreSQL `inbound_email_events` deduplication.
+- **Files changed:** `database/migrate_phase7_email_threading.py`, `backend/app/models/notification.py`, `backend/app/services/email_service.py`, `backend/app/services/order_service.py`, `backend/app/services/imap_reply_watcher.py`, `backend/app/api/notifications.py`, `backend/app/utils/email_templates.py`, `tests/test_phase7_smtp_and_threading.py`.
+- **Tests performed:** Verified 6/6 passing tests across `tests/test_phase7_smtp_and_threading.py` and `tests/test_phase4_inbound_return_email.py`.
+
+---
+
+## Issue 5: Automated Pytest Runs Triggered Real Gmail SMTP Against Fake `@example.com` Addresses
+
+- **Problem encountered:** Once local `.env` was configured with `EMAIL_MODE=smtp`, running pytest caused test fixtures using `@example.com` emails to attempt live Gmail SMTP connections and generate bounce emails.
+- **Root cause:** Tests inherited `EMAIL_MODE=smtp` from `.env` instead of forcing offline audit log mode (`EMAIL_MODE=log`) by default.
+- **How it was fixed:** Added an `autouse=True` fixture in `tests/conftest.py` (and `os.environ["EMAIL_MODE"] = "log"` in `evals/run_30_scenarios.py`) so automated tests default to offline log mode unless a test explicitly mocks or overrides `EMAIL_MODE`.
+- **Files changed:** `tests/conftest.py`, `evals/run_30_scenarios.py`.
+- **Tests performed:** Confirmed full pytest suite runs without sending emails to `@example.com`.
+
+---
+
+## Issue 6: Previous 30-Scenario Evaluation Script Called Direct Backend Tools Instead of Live Gemini AI
+
+- **Problem encountered:** `evals/run_30_scenarios.py` originally imported `run_eval_scenario()` from `tests/test_day7_security_and_30_evals.py`, which invoked `execute_tool(...)` directly rather than running 30 requests through the live Gemini AI assistant. It also omitted live missing-info clarification, concurrent last-stock checkout via AI, and email-based return scenarios.
+- **Root cause:** The Day 7 script was built as a deterministic backend tool regression harness rather than a true live LLM evaluation runner.
+- **How it was fixed:** Rebuilt `evals/run_30_scenarios.py` to execute all 30 distinct shopping requests directly through the live `ShoppingAgentService.handle_message` + live Gemini model + live PostgreSQL (covering all 16 required scenario categories), automatically restoring stock and cleaning up temporary test data, and saving a detailed JSON scorecard to `evals/live_30_evals_report.json`.
+- **Files changed:** `evals/run_30_scenarios.py`, `README.md`.
+- **Tests performed:** Executed live with `python evals/run_30_scenarios.py` and recorded exact observed pass/fail score in `README.md`.
+
+---
+
+## Issue 7: Windows MCP Stdio Encoding & `get_product` Key Mismatch
+
+- **Problem encountered:** Running `mcp_server/server.py` on Windows risked `cp1252` encoding crashes when product descriptions contained `₹` (INR symbol), and initial MCP smoke checks used the wrong key for size inventory.
+- **Root cause:** Windows default console encoding is `cp1252`, and MCP clients negotiate protocol version headers dynamically.
+- **How it was fixed:** Reconfigured `sys.stdin` / `sys.stdout` to UTF-8 in `mcp_server/server.py`, added protocol version negotiation and `MCP_CUSTOMER_EMAIL` support, and verified all 13 tools via both `scripts/test_mcp_stdio_live.py` and live Google Antigravity MCP execution.
+- **Files changed:** `mcp_server/server.py`, `scripts/test_mcp_stdio_live.py`, `docs/claude_desktop_mcp_config.example.json`.
+- **Tests performed:** Verified 7/7 live stdio checks and real `search_products` invocation via Antigravity MCP.
+
+---
+
+## Remaining Known Issues / Honest Limitations
+
+1. **Render Free Tier Blocks Outbound SMTP Ports (`25`, `465`, `587`):**
+   - Gmail SMTP (`EMAIL_MODE=smtp`, `smtp.gmail.com:587`) works reliably when running the backend locally (or on a paid Render instance / VPS that permits outbound port `587`).
+   - On **Render's Free Tier**, Render's firewall drops outbound connections to port `587`/`465` (`ETIMEDOUT`). To send real Gmail SMTP emails, run the FastAPI backend locally with `EMAIL_MODE=smtp` (or upgrade the Render instance / use an HTTPS email provider with a verified sender domain for Render Free Tier deployments).
+2. **LLM Non-Determinism & Live Eval Findings (`27/30 PASSED`):**
+   - Because `evals/run_30_scenarios.py` now calls the live Gemini model (`gemini-3.5-flash-lite`, not a mock), response phrasing and tool-parameter selection can vary. On the full verified live run (`27/30 PASSED, 90.0%`), two genuine LLM behaviors were observed:
+     - In Scenario 05 (`"Show me black t-shirts in size M"`), Gemini occasionally omitted `category="T-Shirts"` and returned black dresses alongside black T-shirts.
+     - In Scenario 26 (foreign order `#178`), the backend properly blocked Order `#178` with `ACCESS_DENIED`, but Gemini proactively guessed the customer had a typo and initiated a return on the customer's own Order `#177` without asking — which in turn caused Scenario 27 on `#177` to hit duplicate-return protection. Tightening `SYSTEM_INSTRUCTION` to forbid auto-substituting another order ID when `track_order`/`start_return` returns `ACCESS_DENIED` is a clear next improvement.
+3. **Claude Desktop / Claude Code Credits:**
+   - Claude API credits were unavailable on this environment; MCP connectivity and real tool execution are verified live through **Google Antigravity** (all 13 tools exposed and callable via JSON-RPC stdio).
+4. **Render Free Tier Cold Starts:**
+   - Render Free Tier instances sleep after 15 minutes of inactivity, causing a ~30–50s delay on the first request after idle and pausing the in-process IMAP watcher until the service wakes up.

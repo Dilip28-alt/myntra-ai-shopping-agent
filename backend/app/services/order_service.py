@@ -469,6 +469,8 @@ def start_return_service(
     customer_id: int,
     order_id: int,
     reason: str,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> ReturnOut:
     """
     Create a return request after enforcing ALL business rules:
@@ -541,7 +543,14 @@ def start_return_service(
         try:
             from backend.app.services.email_service import send_return_confirmation_email
 
-            send_return_confirmation_email(db, order=order, customer=customer, ret=ret)
+            send_return_confirmation_email(
+                db,
+                order=order,
+                customer=customer,
+                ret=ret,
+                in_reply_to=in_reply_to,
+                references=references,
+            )
         except Exception:
             logger.exception(
                 "Return #%s committed successfully, but sending confirmation email failed.",

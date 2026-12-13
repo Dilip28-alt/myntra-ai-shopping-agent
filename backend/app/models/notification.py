@@ -80,6 +80,8 @@ class EmailNotification(Base):
     delivery_status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
     provider: Mapped[str] = mapped_column(String(20), nullable=False, default="log")
     provider_message_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    in_reply_to_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    references_header: Mapped[str | None] = mapped_column(Text, nullable=True)
     reply_to_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     correlation_tag: Mapped[str | None] = mapped_column(String(80), nullable=True)
     is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -135,6 +137,8 @@ class InboundEmailEvent(Base):
     subject: Mapped[str] = mapped_column(String(500), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     correlation_tag: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    in_reply_to_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    references_header: Mapped[str | None] = mapped_column(Text, nullable=True)
     order_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("orders.order_id", ondelete="SET NULL"),
@@ -176,6 +180,9 @@ class EmailReturnConversation(Base):
         nullable=False,
     )
     correlation_tag: Mapped[str] = mapped_column(String(80), nullable=False)
+    thread_root_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    references_chain: Mapped[str | None] = mapped_column(Text, nullable=True)
     state: Mapped[str] = mapped_column(String(30), nullable=False, default="AWAITING_REASON")
     return_id: Mapped[int | None] = mapped_column(
         Integer,

@@ -90,9 +90,27 @@ QUOTED_REPLY_SPLIT_PATTERNS = (
 )
 RESEND_API_ENDPOINT = "https://api.resend.com/emails"
 BREVO_API_ENDPOINT = "https://api.brevo.com/v3/smtp/email"
-RESEND_DEFAULT_SANDBOX_FROM = "Myntra AI Shopping <onboarding@resend.dev>"
-_RESEND_UNVERIFIABLE_DOMAINS = frozenset(
-    {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com", "icloud.com"}
+_DISALLOWED_SANDBOX_SENDERS = frozenset({"onboarding@resend.dev"})
+_INVALID_REASON_FILLERS = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "yes",
+        "yeah",
+        "yep",
+        "no",
+        "ok",
+        "okay",
+        "please",
+        "thanks",
+        "thank you",
+        "confirm",
+        "confirmed",
+        "return",
+        "refund",
+        "test",
+    }
 )
 RETURN_CONVERSATION_EXPIRY_HOURS = 48
 
@@ -111,6 +129,8 @@ class EmailNotificationOut(BaseModel):
     delivery_status: str
     provider: str = "log"
     provider_message_id: str | None = None
+    in_reply_to_message_id: str | None = None
+    references_header: str | None = None
     reply_to_address: str | None = None
     correlation_tag: str | None = None
     is_simulated: bool = True
@@ -129,7 +149,9 @@ class InboundReturnEmailRequest(BaseModel):
 
 class InboundWebhookPayload(BaseModel):
     event_id: str | None = Field(default=None, max_length=160)
-    message_id: str | None = Field(default=None, max_length=160)
+    message_id: str | None = Field(default=None, max_length=255)
+    in_reply_to: str | None = Field(default=None, alias="in-reply-to", max_length=255)
+    references: str | None = Field(default=None, max_length=2000)
     sender_email: str | None = Field(default=None, max_length=255)
     from_email: str | None = Field(default=None, alias="from", max_length=255)
     to_address: str | None = Field(default=None, alias="to", max_length=255)
@@ -157,6 +179,9 @@ class EmailReturnConversationOut(BaseModel):
     customer_id: int
     order_id: int
     correlation_tag: str
+    thread_root_message_id: str | None = None
+    last_message_id: str | None = None
+    references_chain: str | None = None
     state: str
     return_id: int | None = None
     expires_at: datetime
@@ -212,19 +237,77 @@ def verify_inbound_webhook_signature(raw_body: bytes, signature_header: str | No
         raise AuthenticationError("Invalid inbound webhook signature.")
 
 
-def _resolve_resend_from_address(configured_from: str) -> tuple[str, str | None]:
+def _normalize_message_id(raw: str | None) -> str | None:
+    """Normalize an RFC-5322 Message-ID into `<id@host>` format if present."""
+    stripped = (raw or "").strip()
+    if not stripped:
+        return None
+    cleaned = stripped.splitlines()[0].strip()
+    if not cleaned:
+        return None
+    if not cleaned.startswith("<"):
+        cleaned = f"<{cleaned}"
+    if not cleaned.endswith(">"):
+        cleaned = f"{cleaned}>"
+    return cleaned[:255]
+
+
+def _extract_message_ids(raw_header: str | None) -> list[str]:
+    """Extract ordered, deduplicated RFC-5322 Message-IDs from an In-Reply-To or References header."""
+    if not raw_header:
+        return []
+    seen: list[str] = []
+    for token in re.findall(r"<[^<>\s]+>", raw_header):
+        norm = token.strip()
+        if norm and norm not in seen:
+            seen.append(norm)
+    if not seen:
+        single = _normalize_message_id(raw_header)
+        if single:
+            seen.append(single)
+    return seen
+
+
+def _build_references_chain(*items: str | None) -> str | None:
+    """Combine existing References and new Message-IDs into a clean space-separated RFC-5322 header."""
+    ordered: list[str] = []
+    for item in items:
+        for msg_id in _extract_message_ids(item):
+            if msg_id not in ordered:
+                ordered.append(msg_id)
+    if not ordered:
+        return None
+    # Cap length safely while keeping root + most recent thread ancestors
+    if len(ordered) > 12:
+        ordered = [ordered[0], *ordered[-11:]]
+    return " ".join(ordered)
+
+
+def is_valid_return_reason(reason_text: str) -> bool:
     """
-    Resend rejects unverified consumer/local sender domains (e.g. `@gmail.com` -> HTTP 403).
-    Automatically fall back to `onboarding@resend.dev` for those domains while returning
-    the original email so it can still be used as `reply_to`.
+    Validate that a customer's return reason is meaningful (not empty, not just
+    `RETURN`, not punctuation/digits only, and not a generic greeting/filler).
     """
-    _, parsed_email = parseaddr(configured_from or "")
-    email_addr = parsed_email.strip().lower()
-    domain = email_addr.rsplit("@", 1)[-1] if "@" in email_addr else ""
-    if not email_addr or domain in _RESEND_UNVERIFIABLE_DOMAINS or domain.endswith(".local"):
-        fallback_reply_to = email_addr if (email_addr and not domain.endswith(".local")) else None
-        return RESEND_DEFAULT_SANDBOX_FROM, fallback_reply_to
-    return configured_from.strip(), None
+    cleaned = re.sub(r"\s+", " ", (reason_text or "").strip())
+    if len(cleaned) < 5:
+        return False
+    if RETURN_INTENT_ONLY_PATTERN.match(cleaned):
+        return False
+    normalized_words = re.sub(r"[^a-z0-9\s]", "", cleaned.lower()).strip()
+    if not normalized_words or normalized_words in _INVALID_REASON_FILLERS:
+        return False
+    alpha_chars = sum(1 for ch in cleaned if ch.isalpha())
+    if alpha_chars < 5:
+        return False
+    return True
+
+
+def _sanitize_smtp_error(exc: Exception, smtp_password: str) -> str:
+    """Ensure SMTP passwords or credentials are never leaked in error logs or DB records."""
+    msg = str(exc)
+    if smtp_password:
+        msg = msg.replace(smtp_password, "[REDACTED]")
+    return msg[:500]
 
 
 def _deliver_via_resend(
@@ -235,8 +318,10 @@ def _deliver_via_resend(
     html_body: str | None,
     reply_to: str | None,
     correlation_tag: str | None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> DeliveryAttemptResult:
-    """Send a real email through the Resend HTTPS API."""
+    """Send an email through Resend HTTPS API using a verified custom sender domain only."""
     settings = get_settings()
     if not settings.resend_api_key:
         return DeliveryAttemptResult(
@@ -246,22 +331,39 @@ def _deliver_via_resend(
             error_message="RESEND_API_KEY is not configured in .env.",
         )
 
-    configured_from = settings.email_from or settings.smtp_from_email
-    from_header, fallback_reply_to = _resolve_resend_from_address(configured_from)
-    effective_reply_to = reply_to or fallback_reply_to
+    configured_from = (settings.email_from or settings.smtp_from_email or "").strip()
+    _, parsed_from = parseaddr(configured_from)
+    if not parsed_from or parsed_from.lower() in _DISALLOWED_SANDBOX_SENDERS:
+        return DeliveryAttemptResult(
+            provider="resend",
+            delivery_status="FAILED",
+            is_simulated=False,
+            error_message=(
+                "Sandbox sender onboarding@resend.dev is disabled for customer emails. "
+                "Configure EMAIL_MODE=smtp with Gmail SMTP (SMTP_USER/SMTP_PASSWORD) or a verified custom domain."
+            ),
+        )
+
+    headers: dict[str, str] = {}
+    if correlation_tag:
+        headers["X-Myntra-Order-Ref"] = correlation_tag
+    if in_reply_to:
+        headers["In-Reply-To"] = in_reply_to
+    if references:
+        headers["References"] = references
 
     payload: dict[str, Any] = {
-        "from": from_header,
+        "from": configured_from,
         "to": [recipient],
         "subject": subject,
         "text": text_body,
     }
     if html_body:
         payload["html"] = html_body
-    if effective_reply_to:
-        payload["reply_to"] = effective_reply_to
-    if correlation_tag:
-        payload["headers"] = {"X-Myntra-Order-Ref": correlation_tag}
+    if reply_to:
+        payload["reply_to"] = reply_to
+    if headers:
+        payload["headers"] = headers
 
     try:
         response = httpx.post(
@@ -396,29 +498,73 @@ def _deliver_via_smtp(
     html_body: str | None,
     reply_to: str | None,
     correlation_tag: str | None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> DeliveryAttemptResult:
-    """Send a real TLS multipart HTML + plain-text email via SMTP (e.g. Gmail SMTP)."""
+    """
+    Send a real TLS multipart HTML + plain-text email via Gmail / SMTP.
+    Preserves RFC-5322 email threading via Message-ID, In-Reply-To, and References.
+    Never logs SMTP_PASSWORD or raw credentials.
+    """
     settings = get_settings()
+    missing_vars: list[str] = []
     if not settings.smtp_host:
+        missing_vars.append("SMTP_HOST")
+    if not settings.smtp_port:
+        missing_vars.append("SMTP_PORT")
+    if not settings.smtp_user:
+        missing_vars.append("SMTP_USER")
+    if not settings.smtp_password:
+        missing_vars.append("SMTP_PASSWORD")
+
+    sender_header = (settings.email_from or settings.smtp_from_email or settings.smtp_user or "").strip()
+    _, parsed_sender = parseaddr(sender_header)
+    if parsed_sender.lower() in _DISALLOWED_SANDBOX_SENDERS:
         return DeliveryAttemptResult(
             provider="smtp",
             delivery_status="FAILED",
             is_simulated=False,
-            error_message="SMTP_HOST is not configured in .env.",
+            error_message=(
+                "EMAIL_FROM cannot use onboarding@resend.dev. Set EMAIL_FROM to your configured Gmail SMTP sender."
+            ),
+        )
+    if settings.smtp_user and (not parsed_sender or parsed_sender.lower().endswith(".local")):
+        sender_header = f"Myntra AI Shopping <{settings.smtp_user}>"
+        parsed_sender = settings.smtp_user
+    if not parsed_sender or parsed_sender.lower().endswith(".local"):
+        missing_vars.append("EMAIL_FROM")
+
+    if missing_vars:
+        return DeliveryAttemptResult(
+            provider="smtp",
+            delivery_status="FAILED",
+            is_simulated=False,
+            error_message=(
+                f"Missing required Gmail SMTP configuration: {', '.join(missing_vars)}. "
+                "Configure EMAIL_MODE=smtp, SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, "
+                "SMTP_USER, SMTP_PASSWORD (Gmail App Password), and EMAIL_FROM in .env."
+            ),
         )
 
     msg = EmailMessage()
-    sender_header = settings.email_from or settings.smtp_from_email or settings.smtp_user
-    if settings.smtp_user and "local" in sender_header.lower():
-        sender_header = f"Myntra AI Shopping <{settings.smtp_user}>"
-
-    msg_id = make_msgid(domain="myntra-ai.local")
+    sender_domain = parsed_sender.rsplit("@", 1)[-1] if "@" in parsed_sender else "myntra-ai.app"
+    msg_id = make_msgid(domain=sender_domain)
     msg["Message-ID"] = msg_id
     msg["From"] = sender_header
     msg["To"] = recipient
     msg["Subject"] = subject
     if reply_to:
         msg["Reply-To"] = reply_to
+    elif parsed_sender:
+        msg["Reply-To"] = parsed_sender
+    if in_reply_to:
+        norm_reply = _normalize_message_id(in_reply_to)
+        if norm_reply:
+            msg["In-Reply-To"] = norm_reply
+    if references:
+        clean_refs = _build_references_chain(references)
+        if clean_refs:
+            msg["References"] = clean_refs
     if correlation_tag:
         msg["X-Myntra-Order-Ref"] = correlation_tag
 
@@ -427,13 +573,13 @@ def _deliver_via_smtp(
         msg.add_alternative(html_body, subtype="html")
 
     try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
-            if settings.smtp_user and settings.smtp_password:
-                server.login(settings.smtp_user, settings.smtp_password)
+            server.login(settings.smtp_user, settings.smtp_password)
             server.send_message(msg)
+        logger.info("SMTP email delivered to %s (Message-ID=%s)", recipient, msg_id)
         return DeliveryAttemptResult(
             provider="smtp",
             delivery_status="SENT",
@@ -441,13 +587,25 @@ def _deliver_via_smtp(
             provider_message_id=msg_id,
             sent_at=datetime.now(timezone.utc),
         )
-    except Exception as exc:
-        logger.warning("SMTP delivery failed for %s: %s", recipient, exc)
+    except smtplib.SMTPAuthenticationError as exc:
+        safe_err = _sanitize_smtp_error(exc, settings.smtp_password)
+        logger.warning("SMTP authentication failed for %s: %s", recipient, safe_err)
         return DeliveryAttemptResult(
             provider="smtp",
             delivery_status="FAILED",
             is_simulated=False,
-            error_message=f"SMTP error: {exc}",
+            error_message=(
+                f"SMTP authentication failed (verify SMTP_USER and Gmail App Password in SMTP_PASSWORD): {safe_err}"
+            ),
+        )
+    except Exception as exc:
+        safe_err = _sanitize_smtp_error(exc, settings.smtp_password)
+        logger.warning("SMTP delivery failed for %s: %s", recipient, safe_err)
+        return DeliveryAttemptResult(
+            provider="smtp",
+            delivery_status="FAILED",
+            is_simulated=False,
+            error_message=f"SMTP error: {safe_err}",
         )
 
 
@@ -459,11 +617,24 @@ def _dispatch_email(
     html_body: str | None = None,
     reply_to: str | None = None,
     correlation_tag: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> DeliveryAttemptResult:
-    """Dispatch email through the configured provider (`resend`, `smtp`, or `log`)."""
+    """Dispatch email through the configured provider (`smtp`, `resend`, `brevo`, or `log`)."""
     settings = get_settings()
     mode = (settings.email_mode or "log").strip().lower()
 
+    if mode == "smtp":
+        return _deliver_via_smtp(
+            recipient=recipient,
+            subject=subject,
+            text_body=text_body,
+            html_body=html_body,
+            reply_to=reply_to,
+            correlation_tag=correlation_tag,
+            in_reply_to=in_reply_to,
+            references=references,
+        )
     if mode == "resend":
         return _deliver_via_resend(
             recipient=recipient,
@@ -472,18 +643,11 @@ def _dispatch_email(
             html_body=html_body,
             reply_to=reply_to,
             correlation_tag=correlation_tag,
+            in_reply_to=in_reply_to,
+            references=references,
         )
     if mode == "brevo":
         return _deliver_via_brevo(
-            recipient=recipient,
-            subject=subject,
-            text_body=text_body,
-            html_body=html_body,
-            reply_to=reply_to,
-            correlation_tag=correlation_tag,
-        )
-    if mode == "smtp":
-        return _deliver_via_smtp(
             recipient=recipient,
             subject=subject,
             text_body=text_body,
@@ -496,7 +660,7 @@ def _dispatch_email(
         provider="log",
         delivery_status="LOGGED",
         is_simulated=True,
-        provider_message_id=None,
+        provider_message_id=make_msgid(domain="myntra-ai.local"),
         error_message=None,
         sent_at=None,
     )
@@ -514,6 +678,8 @@ def record_and_send_email(
     order_id: int | None = None,
     reply_to_address: str | None = None,
     correlation_tag: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
     idempotency_key: str | None = None,
     commit: bool = True,
 ) -> EmailNotificationOut:
@@ -537,6 +703,8 @@ def record_and_send_email(
 
     settings = get_settings()
     active_provider = settings.email_mode if settings.email_mode in ("resend", "smtp", "log") else "log"
+    norm_in_reply_to = _normalize_message_id(in_reply_to)
+    norm_references = _build_references_chain(references, norm_in_reply_to)
 
     notif = EmailNotification(
         customer_id=customer_id,
@@ -548,6 +716,8 @@ def record_and_send_email(
         html_body=html_body,
         delivery_status="PENDING",
         provider=active_provider,
+        in_reply_to_message_id=norm_in_reply_to,
+        references_header=norm_references,
         reply_to_address=reply_to_address,
         correlation_tag=correlation_tag,
         is_simulated=(active_provider == "log"),
@@ -574,6 +744,8 @@ def record_and_send_email(
         html_body=html_body,
         reply_to=reply_to_address,
         correlation_tag=correlation_tag,
+        in_reply_to=norm_in_reply_to,
+        references=norm_references,
     )
     notif.provider = attempt.provider
     notif.delivery_status = attempt.delivery_status
@@ -608,6 +780,8 @@ def retry_email_notification_service(db: Session, *, notification_id: int) -> Em
         html_body=notif.html_body,
         reply_to=notif.reply_to_address,
         correlation_tag=notif.correlation_tag,
+        in_reply_to=notif.in_reply_to_message_id,
+        references=notif.references_header,
     )
     notif.retry_count = (notif.retry_count or 0) + 1
     notif.provider = attempt.provider
@@ -701,8 +875,10 @@ def send_return_reason_prompt_email(
     *,
     order: Order,
     customer: Customer,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> EmailNotificationOut:
-    """Send Step 1 prompt asking the customer to reply with their return reason."""
+    """Send Step 1 prompt asking the customer to reply with their return reason (threaded)."""
     rendered = render_return_reason_prompt_email(order, customer)
     return record_and_send_email(
         db,
@@ -715,6 +891,8 @@ def send_return_reason_prompt_email(
         order_id=order.order_id,
         reply_to_address=rendered.reply_to,
         correlation_tag=rendered.correlation_tag,
+        in_reply_to=in_reply_to,
+        references=references,
         commit=True,
     )
 
@@ -725,8 +903,10 @@ def send_return_confirmation_email(
     order: Order,
     customer: Customer,
     ret: ReturnRequest,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> EmailNotificationOut:
-    """Send automated Return Confirmation email after return request creation."""
+    """Send automated Return Confirmation email after return request creation (threaded)."""
     rendered = render_return_confirmation_email(order, customer, ret)
     return record_and_send_email(
         db,
@@ -739,6 +919,8 @@ def send_return_confirmation_email(
         order_id=order.order_id,
         reply_to_address=rendered.reply_to,
         correlation_tag=rendered.correlation_tag,
+        in_reply_to=in_reply_to,
+        references=references,
         idempotency_key=f"return_confirmation:{ret.return_id}",
         commit=True,
     )
@@ -787,24 +969,28 @@ def process_two_step_inbound_email(
     to_address: str | None = None,
     source: str = "webhook",
     require_signed_tag: bool = True,
+    message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> InboundReturnEmailResult:
     """
-    Phase 4 Two-Step Inbound Email Return Workflow (Requirement C.2):
+    Phase 4/7 Two-Step Inbound Email Return Workflow (Requirement 1):
 
     Step 1: Customer replies `RETURN` to their order/delivery email:
       - Verifies duplicate event protection (`inbound_email_events.provider_event_id`).
-      - Verifies customer account (`customers.email`) AND signed correlation tag
-        `MYN-<order_id>-<hmac>` bound to `(order_id, customer_id)`.
+      - Verifies customer account (`customers.email`), RFC-5322 email thread headers
+        (`In-Reply-To` / `References`), and signed correlation tag `MYN-<order_id>-<hmac>`.
       - Validates order ownership, DELIVERED status, 15-day return window, and no duplicate return.
       - If eligible: creates `EmailReturnConversation(state='AWAITING_REASON')` and sends
-        the exact email asking the customer to reply with their return reason.
+        a threaded email (`In-Reply-To` + `References`) asking the customer for their return reason.
       - If ineligible: sends polite policy explanation email (`RETURN_REJECTED`).
 
     Step 2: Customer replies to that email with their reason:
-      - Correlates to the active `AWAITING_REASON` conversation.
+      - Correlates to the active `AWAITING_REASON` conversation (by thread headers or order tag).
+      - Rejects invalid/empty/filler reasons and re-prompts in the same thread without creating a return.
       - Re-validates ownership, 15-day rule, and duplicate return protection.
       - Creates the `ReturnRequest` in PostgreSQL, marks conversation `COMPLETED`,
-        and sends the automated `RETURN_CONFIRMATION` email!
+        and sends the threaded `RETURN_CONFIRMATION` email!
     """
     from backend.app.services.order_service import evaluate_return_eligibility, start_return_service
 
@@ -812,6 +998,9 @@ def process_two_step_inbound_email(
     _, parsed_addr = parseaddr(sender_email or "")
     clean_email = (parsed_addr or sender_email or "").strip().lower()
     fresh_reply = strip_quoted_reply_text(body)
+    inbound_msg_id = _normalize_message_id(message_id or (provider_event_id if "@" in (provider_event_id or "") else None))
+    norm_in_reply_to = _normalize_message_id(in_reply_to)
+    inbound_refs_chain = _build_references_chain(references, norm_in_reply_to, inbound_msg_id)
 
     # 1. Duplicate webhook / IMAP event protection
     existing_evt = db.scalar(
@@ -832,6 +1021,8 @@ def process_two_step_inbound_email(
         to_address=to_address,
         subject=(subject or "")[:500],
         body=body or "",
+        in_reply_to_message_id=norm_in_reply_to,
+        references_header=inbound_refs_chain,
         processing_status="PROCESSING",
     )
     db.add(event_row)
@@ -864,16 +1055,17 @@ def process_two_step_inbound_email(
         )
 
     # 3. Extract & cryptographically verify signed correlation tag (`MYN-<order_id>-<sig>`)
+    #    OR match RFC-5322 thread headers (`In-Reply-To` / `References`) for this customer
     combined_header_body = f"{to_address or ''}\n{subject or ''}\n{body or ''}"
     extracted_tag = extract_correlation_tag(combined_header_body)
     order_id: int | None = None
     verified_tag: str | None = None
+    thread_ids_to_check = _extract_message_ids(f"{norm_in_reply_to or ''} {references or ''}")
 
     if extracted_tag is not None:
         tag_order_id, raw_tag = extracted_tag
         tag_valid = verify_order_correlation_tag(raw_tag, tag_order_id, customer.customer_id)
         if not tag_valid:
-            # Also accept a tag previously issued & recorded in PostgreSQL for this exact (order_id, customer_id)
             recorded_match = db.scalar(
                 select(EmailNotification.notification_id).where(
                     EmailNotification.order_id == tag_order_id,
@@ -883,7 +1075,6 @@ def process_two_step_inbound_email(
             )
             tag_valid = recorded_match is not None
         if not tag_valid:
-            # Cross-customer or forged correlation tag -> reject immediately without leaking info!
             _finish_event("REJECTED", tag=raw_tag)
             rendered = render_return_rejected_email(
                 customer=customer,
@@ -899,6 +1090,8 @@ def process_two_step_inbound_email(
                 body=rendered.text_body,
                 html_body=rendered.html_body,
                 order_id=None,
+                in_reply_to=inbound_msg_id,
+                references=inbound_refs_chain,
                 commit=True,
             )
             return InboundReturnEmailResult(
@@ -911,49 +1104,81 @@ def process_two_step_inbound_email(
         order_id = tag_order_id
         verified_tag = raw_tag
     else:
-        # No signed tag in email -> check Order # pattern or active AWAITING_REASON conversation
-        id_match = ORDER_ID_PATTERN.search(f"{subject}\n{body}")
-        if id_match:
-            candidate_order_id = int(id_match.group(1))
-            if require_signed_tag:
-                # Strict webhook mode: allow unsigned fallback ONLY if an active AWAITING_REASON
-                # conversation already exists for this verified (customer_id, order_id)
-                active_conv = db.scalar(
-                    select(EmailReturnConversation)
-                    .where(
-                        EmailReturnConversation.customer_id == customer.customer_id,
-                        EmailReturnConversation.order_id == candidate_order_id,
-                        EmailReturnConversation.state == "AWAITING_REASON",
-                    )
-                    .limit(1)
-                )
-                if active_conv is None:
-                    _finish_event("REJECTED")
-                    return InboundReturnEmailResult(
-                        accepted=False,
-                        order_id=candidate_order_id,
-                        status="REJECTED",
-                        message="Missing verified order correlation reference ([Ref: MYN-...]). Please reply directly to your order email.",
-                    )
-                order_id = candidate_order_id
-                verified_tag = active_conv.correlation_tag
-            else:
-                order_id = candidate_order_id
-                verified_tag = build_order_correlation_tag(candidate_order_id, customer.customer_id)
-        else:
-            # Check if customer has a single active AWAITING_REASON conversation
-            active_convs = db.scalars(
+        # 3b. Thread-header lookup (`In-Reply-To` / `References`) scoped strictly to this customer
+        if thread_ids_to_check:
+            matched_conv = db.scalar(
                 select(EmailReturnConversation)
                 .where(
                     EmailReturnConversation.customer_id == customer.customer_id,
-                    EmailReturnConversation.state == "AWAITING_REASON",
+                    (
+                        EmailReturnConversation.last_message_id.in_(thread_ids_to_check)
+                        | EmailReturnConversation.thread_root_message_id.in_(thread_ids_to_check)
+                    ),
                 )
-                .order_by(EmailReturnConversation.updated_at.desc())
-                .limit(2)
-            ).all()
-            if len(active_convs) == 1:
-                order_id = active_convs[0].order_id
-                verified_tag = active_convs[0].correlation_tag
+                .order_by(EmailReturnConversation.conversation_id.desc())
+                .limit(1)
+            )
+            if matched_conv is not None:
+                order_id = matched_conv.order_id
+                verified_tag = matched_conv.correlation_tag
+            else:
+                matched_notif = db.scalar(
+                    select(EmailNotification)
+                    .where(
+                        EmailNotification.customer_id == customer.customer_id,
+                        EmailNotification.order_id.is_not(None),
+                        EmailNotification.provider_message_id.in_(thread_ids_to_check),
+                    )
+                    .order_by(EmailNotification.notification_id.desc())
+                    .limit(1)
+                )
+                if matched_notif is not None and matched_notif.order_id is not None:
+                    order_id = matched_notif.order_id
+                    verified_tag = matched_notif.correlation_tag or build_order_correlation_tag(
+                        matched_notif.order_id, customer.customer_id
+                    )
+
+        # 3c. Fallback: Order # pattern or single active AWAITING_REASON conversation
+        if order_id is None:
+            id_match = ORDER_ID_PATTERN.search(f"{subject}\n{body}")
+            if id_match:
+                candidate_order_id = int(id_match.group(1))
+                if require_signed_tag:
+                    active_conv = db.scalar(
+                        select(EmailReturnConversation)
+                        .where(
+                            EmailReturnConversation.customer_id == customer.customer_id,
+                            EmailReturnConversation.order_id == candidate_order_id,
+                            EmailReturnConversation.state == "AWAITING_REASON",
+                        )
+                        .limit(1)
+                    )
+                    if active_conv is None:
+                        _finish_event("REJECTED")
+                        return InboundReturnEmailResult(
+                            accepted=False,
+                            order_id=candidate_order_id,
+                            status="REJECTED",
+                            message="Missing verified order correlation reference ([Ref: MYN-...]). Please reply directly to your order email.",
+                        )
+                    order_id = candidate_order_id
+                    verified_tag = active_conv.correlation_tag
+                else:
+                    order_id = candidate_order_id
+                    verified_tag = build_order_correlation_tag(candidate_order_id, customer.customer_id)
+            else:
+                active_convs = db.scalars(
+                    select(EmailReturnConversation)
+                    .where(
+                        EmailReturnConversation.customer_id == customer.customer_id,
+                        EmailReturnConversation.state == "AWAITING_REASON",
+                    )
+                    .order_by(EmailReturnConversation.updated_at.desc())
+                    .limit(2)
+                ).all()
+                if len(active_convs) == 1:
+                    order_id = active_convs[0].order_id
+                    verified_tag = active_convs[0].correlation_tag
 
     if order_id is None:
         _finish_event("IGNORED")
@@ -1024,16 +1249,41 @@ def process_two_step_inbound_email(
     # STEP 2: Customer already received the reason prompt and replied with reason
     # ==========================================================================
     if active_conv is not None:
-        if RETURN_INTENT_ONLY_PATTERN.match(fresh_reply) or len(fresh_reply) < 5:
-            # Customer replied "RETURN" again or blank text -> gently re-prompt for reason
+        reply_in_reply_to = inbound_msg_id or active_conv.last_message_id or active_conv.thread_root_message_id
+        reply_references = _build_references_chain(
+            active_conv.references_chain,
+            active_conv.thread_root_message_id,
+            active_conv.last_message_id,
+            inbound_refs_chain,
+            inbound_msg_id,
+        )
+
+        if not is_valid_return_reason(fresh_reply):
+            # Customer replied "RETURN" again, empty text, or invalid filler -> gently re-prompt in same thread
             _finish_event("AWAITING_REASON", order_id=order.order_id, tag=verified_tag)
-            prompt_notif = send_return_reason_prompt_email(db, order=order, customer=customer)
+            prompt_notif = send_return_reason_prompt_email(
+                db,
+                order=order,
+                customer=customer,
+                in_reply_to=reply_in_reply_to,
+                references=reply_references,
+            )
+            if prompt_notif.provider_message_id:
+                active_conv.last_message_id = prompt_notif.provider_message_id
+                active_conv.references_chain = _build_references_chain(
+                    reply_references, prompt_notif.provider_message_id
+                )
+                active_conv.updated_at = datetime.now(timezone.utc)
+                db.commit()
             return InboundReturnEmailResult(
                 accepted=True,
                 order_id=order.order_id,
                 conversation_id=active_conv.conversation_id,
                 status="AWAITING_REASON",
-                message=f"Still awaiting return reason for Order #{order.order_id}. Reminder email sent.",
+                message=(
+                    f"Still awaiting a valid return reason for Order #{order.order_id}. "
+                    "Re-prompted customer in the same email thread without creating a return."
+                ),
                 reply_notification=prompt_notif,
             )
 
@@ -1043,12 +1293,9 @@ def process_two_step_inbound_email(
                 customer_id=customer.customer_id,
                 order_id=order.order_id,
                 reason=fresh_reply[:1000],
+                in_reply_to=reply_in_reply_to,
+                references=reply_references,
             )
-            active_conv.state = "COMPLETED"
-            active_conv.return_id = ret.return_id
-            active_conv.updated_at = datetime.now(timezone.utc)
-            _finish_event("RETURN_CREATED", order_id=order.order_id, tag=verified_tag)
-
             conf_notif = db.scalar(
                 select(EmailNotification)
                 .where(
@@ -1059,6 +1306,16 @@ def process_two_step_inbound_email(
                 .order_by(EmailNotification.notification_id.desc())
                 .limit(1)
             )
+            active_conv.state = "COMPLETED"
+            active_conv.return_id = ret.return_id
+            if conf_notif is not None and conf_notif.provider_message_id:
+                active_conv.last_message_id = conf_notif.provider_message_id
+                active_conv.references_chain = _build_references_chain(
+                    reply_references, conf_notif.provider_message_id
+                )
+            active_conv.updated_at = datetime.now(timezone.utc)
+            _finish_event("RETURN_CREATED", order_id=order.order_id, tag=verified_tag)
+
             return InboundReturnEmailResult(
                 accepted=True,
                 order_id=order.order_id,
@@ -1086,6 +1343,8 @@ def process_two_step_inbound_email(
                 body=rendered.text_body,
                 html_body=rendered.html_body,
                 order_id=order.order_id,
+                in_reply_to=reply_in_reply_to,
+                references=reply_references,
                 commit=True,
             )
             return InboundReturnEmailResult(
@@ -1109,6 +1368,22 @@ def process_two_step_inbound_email(
             message="Email did not contain a RETURN request.",
         )
 
+    # Locate original order/delivery notification Message-ID to anchor the email thread
+    origin_notif = db.scalar(
+        select(EmailNotification)
+        .where(
+            EmailNotification.customer_id == customer.customer_id,
+            EmailNotification.order_id == order.order_id,
+            EmailNotification.event_type.in_(("ORDER_CONFIRMATION", "DELIVERY_UPDATE", "SHIPPING_UPDATE")),
+            EmailNotification.provider_message_id.is_not(None),
+        )
+        .order_by(EmailNotification.notification_id.desc())
+        .limit(1)
+    )
+    origin_msg_id = _normalize_message_id(origin_notif.provider_message_id) if origin_notif else None
+    step1_in_reply_to = inbound_msg_id or norm_in_reply_to or origin_msg_id
+    step1_references = _build_references_chain(origin_msg_id, inbound_refs_chain, inbound_msg_id)
+
     eligibility = evaluate_return_eligibility(order)
     if not eligibility.eligible:
         _finish_event("REJECTED", order_id=order.order_id, tag=verified_tag)
@@ -1126,6 +1401,8 @@ def process_two_step_inbound_email(
             body=rendered.text_body,
             html_body=rendered.html_body,
             order_id=order.order_id,
+            in_reply_to=step1_in_reply_to,
+            references=step1_references,
             commit=True,
         )
         return InboundReturnEmailResult(
@@ -1141,6 +1418,9 @@ def process_two_step_inbound_email(
         customer_id=customer.customer_id,
         order_id=order.order_id,
         correlation_tag=verified_tag or build_order_correlation_tag(order.order_id, customer.customer_id),
+        thread_root_message_id=origin_msg_id or norm_in_reply_to or inbound_msg_id,
+        last_message_id=inbound_msg_id or origin_msg_id,
+        references_chain=step1_references,
         state="AWAITING_REASON",
         expires_at=now + timedelta(hours=RETURN_CONVERSATION_EXPIRY_HOURS),
     )
@@ -1148,7 +1428,18 @@ def process_two_step_inbound_email(
     db.flush()
     _finish_event("AWAITING_REASON", order_id=order.order_id, tag=conv.correlation_tag)
 
-    prompt_notif = send_return_reason_prompt_email(db, order=order, customer=customer)
+    prompt_notif = send_return_reason_prompt_email(
+        db,
+        order=order,
+        customer=customer,
+        in_reply_to=step1_in_reply_to,
+        references=step1_references,
+    )
+    if prompt_notif.provider_message_id:
+        conv.last_message_id = prompt_notif.provider_message_id
+        conv.references_chain = _build_references_chain(step1_references, prompt_notif.provider_message_id)
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
     return InboundReturnEmailResult(
         accepted=True,
         order_id=order.order_id,
