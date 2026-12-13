@@ -410,6 +410,8 @@ def _deliver_via_brevo(
     html_body: str | None,
     reply_to: str | None,
     correlation_tag: str | None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
 ) -> DeliveryAttemptResult:
     """
     Send a real email through the Brevo Transactional HTTPS API (port 443).
@@ -449,8 +451,19 @@ def _deliver_via_brevo(
         _, reply_email = parseaddr(reply_to)
         if reply_email:
             payload["replyTo"] = {"email": reply_email}
+    headers: dict[str, str] = {}
     if correlation_tag:
-        payload["headers"] = {"X-Myntra-Order-Ref": correlation_tag}
+        headers["X-Myntra-Order-Ref"] = correlation_tag
+    if in_reply_to:
+        norm_reply = _normalize_message_id(in_reply_to)
+        if norm_reply:
+            headers["In-Reply-To"] = norm_reply
+    if references:
+        clean_refs = _build_references_chain(references)
+        if clean_refs:
+            headers["References"] = clean_refs
+    if headers:
+        payload["headers"] = headers
 
     try:
         response = httpx.post(
@@ -654,6 +667,8 @@ def _dispatch_email(
             html_body=html_body,
             reply_to=reply_to,
             correlation_tag=correlation_tag,
+            in_reply_to=in_reply_to,
+            references=references,
         )
 
     return DeliveryAttemptResult(
@@ -702,7 +717,7 @@ def record_and_send_email(
             return EmailNotificationOut.model_validate(existing)
 
     settings = get_settings()
-    active_provider = settings.email_mode if settings.email_mode in ("resend", "smtp", "log") else "log"
+    active_provider = settings.email_mode if settings.email_mode in ("resend", "brevo", "smtp", "log") else "log"
     norm_in_reply_to = _normalize_message_id(in_reply_to)
     norm_references = _build_references_chain(references, norm_in_reply_to)
 
