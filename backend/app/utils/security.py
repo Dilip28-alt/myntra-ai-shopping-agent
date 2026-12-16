@@ -69,6 +69,7 @@ def create_access_token(
     user_id: int,
     role: str,
     email: str,
+    store_id: int = 1,
     jti: str | None = None,
     expires_minutes: int | None = None,
 ) -> tuple[str, str, datetime]:
@@ -85,6 +86,7 @@ def create_access_token(
         "sub": str(user_id),
         "role": role,
         "email": email,
+        "store_id": int(store_id),
         "jti": token_jti,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),

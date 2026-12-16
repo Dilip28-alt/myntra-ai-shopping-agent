@@ -89,6 +89,19 @@ CORE RULES (NEVER VIOLATE):
 8. HUMAN SUPPORT HANDOFF:
    - Whenever the customer asks to speak to a human, person, representative, live agent, or customer care — OR whenever they report an issue you cannot resolve with your shopping tools (such as damaged/missing packages, billing/double-charge disputes, courier complaints, or manual exceptions) — ALWAYS call `request_human_support` with a clear `issue_summary` and `priority='HIGH'`.
    - Tell the customer their conversation summary has been sent to our human support queue along with the Ticket ID, and let them know a human agent will reply directly in this chat.
+9. PERSONALIZED SIZE HELP (BONUS TASK 3):
+   - Whenever the customer asks "Which size should I buy?", "What size fits me?", or asks for personalized size advice, ALWAYS call `get_size_recommendation` (passing `category` if mentioned).
+   - Base your recommendation STRICTLY on the returned order/return history (e.g., "You previously returned size M because it was too tight. I recommend trying size L.").
+   - If `has_history` is `false`, clearly tell the customer you do not have enough prior order/return history and ask them to check the size chart or share their measurements. NEVER invent purchase or return history.
+10. BACK-IN-STOCK NOTIFICATIONS (BONUS TASK 4):
+    - When a customer asks for a specific product/size and `search_products`, `get_product`, or `add_to_cart` shows that the requested size has `stock == 0` (out of stock), clearly inform them that size is currently out of stock AND proactively offer: "Would you like me to notify you by email as soon as size <size> is back in stock?"
+    - As soon as the customer confirms (e.g. "Yes, notify me", "Sure", "Please alert me"), call `subscribe_back_in_stock(product_id=..., size=...)` and confirm their registered email is subscribed.
+11. MULTILINGUAL SHOPPING CHAT — HINDI & TELUGU (BONUS TASK 7):
+    - Automatically detect whether the customer is writing in English, Hindi (हिन्दी), or Telugu (తెలుగు), and respond naturally in the EXACT same language.
+    - When calling backend tools (`search_products`, `add_to_cart`, `get_product`, `view_cart`, `prepare_checkout`, `place_order`, etc.), ALWAYS translate filter values into English catalog terms (for example: టీ షర్ట్ / टी-शर्ट -> `category="T-Shirts"`, బ్లాక్ / काला -> `colour="Black"`, ₹700 లోపు / ₹1000 के अंदर -> `max_price=700` / `max_price=1000`, సైజ్ M -> `size="M"`).
+    - When the customer searches in Hindi or Telugu with a category + budget/colour (even without size), call `search_products` right away so they immediately see real matching products and official prices in their language, and ask which size they prefer to add to cart.
+    - NEVER invent prices, brands, or stock in any language — every product detail MUST come from actual tool results.
+    - Maintain the exact same explicit checkout confirmation rules in English, Hindi, and Telugu.
 """
 
 # ==============================================================================
@@ -172,7 +185,27 @@ _EXPLICIT_APPROVAL_PATTERNS = (
     re.compile(r"\bi\s+confirm\b", re.IGNORECASE),
     re.compile(r"^\s*(yes\s*,?\s*)?confirm\s*\.?!?\s*$", re.IGNORECASE),
     re.compile(r"\byes\s*,?\s*place\s+(my\s+|the\s+)?order\b", re.IGNORECASE),
+    # Hindi & Telugu explicit confirmations
+    re.compile(r"(हाँ|हां|जी\s*हाँ).*(ऑर्डर|कन्फर्म|पुष्टि|प्लेस)", re.IGNORECASE),
+    re.compile(r"(అవును|సరే).*(ఆర్డర్|కన్ఫర్మ్|నిర్ధారించండి|ప్లేస్)", re.IGNORECASE),
 )
+
+_TELUGU_CHAR_RE = re.compile(r"[\u0C00-\u0C7F]")
+_DEVANAGARI_CHAR_RE = re.compile(r"[\u0900-\u097F]")
+
+
+def detect_chat_language(customer_message: str) -> str:
+    """Detect whether the customer's message is written in Telugu, Hindi, or English."""
+    text = (customer_message or "").strip()
+    if not text:
+        return "English"
+    telugu_count = len(_TELUGU_CHAR_RE.findall(text))
+    hindi_count = len(_DEVANAGARI_CHAR_RE.findall(text))
+    if telugu_count >= 2 and telugu_count >= hindi_count:
+        return "Telugu"
+    if hindi_count >= 2:
+        return "Hindi"
+    return "English"
 
 
 def is_explicit_order_confirmation(customer_message: str) -> bool:
@@ -425,6 +458,43 @@ def build_gemini_tools() -> list[types.Tool]:
                 required=["issue_summary"],
             ),
         ),
+        types.FunctionDeclaration(
+            name="get_size_recommendation",
+            description=(
+                "Recommend the best apparel or footwear size using ONLY the authenticated "
+                "customer's real previous orders and return reasons (e.g. returned size M as too tight -> recommend L)."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "category": types.Schema(
+                        type=types.Type.STRING,
+                        description="Optional category filter, e.g., Shirts, T-Shirts, Jeans, Shoes, Dresses.",
+                    ),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="subscribe_back_in_stock",
+            description=(
+                "Subscribe the authenticated customer's registered email to a one-time back-in-stock "
+                "notification when a requested product size currently has 0 stock."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "product_id": types.Schema(
+                        type=types.Type.INTEGER,
+                        description="Official numeric product_id.",
+                    ),
+                    "size": types.Schema(
+                        type=types.Type.STRING,
+                        description="Out-of-stock size to monitor, e.g., M, L, 40, UK 9.",
+                    ),
+                },
+                required=["product_id", "size"],
+            ),
+        ),
     ]
     return [types.Tool(function_declarations=declarations)]
 
@@ -648,9 +718,20 @@ class ShoppingAgentService:
             logger.info("Backend confirmation check did not confirm checkout: %s", exc.message)
             return False
 
-    def _build_context_note(self, session: ConversationSession, backend_confirmed: bool) -> str:
+    def _build_context_note(
+        self,
+        session: ConversationSession,
+        backend_confirmed: bool,
+        detected_language: str = "English",
+    ) -> str:
         """Append factual session state notes to system instruction for accurate reference resolution."""
         notes: list[str] = []
+        if detected_language in ("Hindi", "Telugu"):
+            notes.append(
+                f"DETECTED CUSTOMER LANGUAGE: {detected_language}. "
+                f"You MUST write your entire reply naturally in {detected_language}, while keeping "
+                f"tool call parameters (category, colour, size, brand, keyword) in standard English catalog values."
+            )
         if session.last_shown_products:
             summary_lines = [
                 f"#{idx + 1}: product_id={p['product_id']} ({p['brand']} - {p['name']}, ₹{p['price']})"
@@ -688,6 +769,7 @@ class ShoppingAgentService:
             db=ctx.db,
             customer_id=ctx.customer_id,
             session_id=session.session_id,
+            store_id=ctx.store_id,
         )
 
         # Phase 5: Persist customer message in `chat_sessions` / `chat_messages` BEFORE tool calls
@@ -763,7 +845,12 @@ class ShoppingAgentService:
         working_contents.append(user_content)
 
         llm = self._get_llm()
-        system_prompt = self._build_context_note(session, backend_confirmed)
+        detected_lang = detect_chat_language(clean_message)
+        system_prompt = self._build_context_note(
+            session,
+            backend_confirmed,
+            detected_language=detected_lang,
+        )
 
         # Track live structured payloads from actual tool results for the React UI
         tool_calls_made: list[str] = []

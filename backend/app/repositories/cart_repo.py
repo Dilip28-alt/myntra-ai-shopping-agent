@@ -30,11 +30,11 @@ def get_cart_by_customer(db: Session, customer_id: int) -> Cart | None:
     return db.scalar(stmt)
 
 
-def get_or_create_cart(db: Session, customer_id: int) -> Cart:
-    """Return the customer's cart, creating an empty cart if none exists yet."""
+def get_or_create_cart(db: Session, customer_id: int, *, store_id: int = 1) -> Cart:
+    """Return the customer's cart, creating an empty cart bound to `store_id` if none exists yet."""
     cart = get_cart_by_customer(db, customer_id)
     if cart is None:
-        cart = Cart(customer_id=customer_id)
+        cart = Cart(customer_id=customer_id, store_id=store_id)
         db.add(cart)
         db.flush()
     return cart

@@ -135,7 +135,7 @@ def add_to_cart_service(
     if customer is None:
         raise NotFoundError(f"Customer {customer_id} not found.")
 
-    product = get_product_by_id(db, product_id)
+    product = get_product_by_id(db, product_id, store_id=customer.store_id)
     if product is None:
         raise NotFoundError(f"Product {product_id} was not found.")
 
@@ -147,7 +147,7 @@ def add_to_cart_service(
             f"Available in-stock sizes: {', '.join(available) if available else 'None'}."
         )
 
-    cart = get_or_create_cart(db, customer_id)
+    cart = get_or_create_cart(db, customer_id, store_id=customer.store_id)
     existing_item = get_cart_item(db, cart.cart_id, product_id, variant.size)
     new_quantity = quantity + (existing_item.quantity if existing_item else 0)
 

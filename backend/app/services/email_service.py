@@ -787,6 +787,7 @@ def record_and_send_email(
     body: str,
     html_body: str | None = None,
     order_id: int | None = None,
+    store_id: int | None = None,
     reply_to_address: str | None = None,
     correlation_tag: str | None = None,
     in_reply_to: str | None = None,
@@ -812,6 +813,11 @@ def record_and_send_email(
             )
             return EmailNotificationOut.model_validate(existing)
 
+    resolved_store_id = store_id
+    if resolved_store_id is None:
+        cust_row = db.get(Customer, customer_id)
+        resolved_store_id = cust_row.store_id if cust_row is not None else 1
+
     settings = get_settings()
     active_provider = (
         settings.email_mode
@@ -822,6 +828,7 @@ def record_and_send_email(
     norm_references = _build_references_chain(references, norm_in_reply_to)
 
     notif = EmailNotification(
+        store_id=resolved_store_id,
         customer_id=customer_id,
         order_id=order_id,
         event_type=event_type,
@@ -877,10 +884,15 @@ def record_and_send_email(
     return EmailNotificationOut.model_validate(notif)
 
 
-def retry_email_notification_service(db: Session, *, notification_id: int) -> EmailNotificationOut:
+def retry_email_notification_service(
+    db: Session,
+    *,
+    notification_id: int,
+    store_id: int | None = None,
+) -> EmailNotificationOut:
     """Safely retry a FAILED (or simulated LOGGED) email notification without duplicating SENT emails."""
     notif = db.get(EmailNotification, notification_id)
-    if notif is None:
+    if notif is None or (store_id is not None and notif.store_id != store_id):
         raise NotFoundError(f"Email notification #{notification_id} was not found.")
 
     if notif.delivery_status == "SENT" and not notif.is_simulated:
@@ -1053,13 +1065,21 @@ def list_customer_notifications(db: Session, customer_id: int) -> list[EmailNoti
     return [EmailNotificationOut.model_validate(r) for r in rows]
 
 
-def list_admin_return_conversations(db: Session, *, limit: int = 50) -> list[EmailReturnConversationOut]:
-    """List recent two-step email return conversations for admin visibility."""
-    rows = db.scalars(
+def list_admin_return_conversations(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    limit: int = 50,
+) -> list[EmailReturnConversationOut]:
+    """List recent two-step email return conversations for admin visibility (store-scoped)."""
+    stmt = (
         select(EmailReturnConversation)
         .order_by(EmailReturnConversation.updated_at.desc(), EmailReturnConversation.conversation_id.desc())
         .limit(limit)
-    ).all()
+    )
+    if store_id is not None:
+        stmt = stmt.where(EmailReturnConversation.store_id == store_id)
+    rows = db.scalars(stmt).all()
     return [EmailReturnConversationOut.model_validate(r) for r in rows]
 
 
@@ -1530,6 +1550,7 @@ def process_two_step_inbound_email(
 
     # Eligible! Create AWAITING_REASON conversation and email the customer asking for their reason!
     conv = EmailReturnConversation(
+        store_id=order.store_id,
         customer_id=customer.customer_id,
         order_id=order.order_id,
         correlation_tag=verified_tag or build_order_correlation_tag(order.order_id, customer.customer_id),

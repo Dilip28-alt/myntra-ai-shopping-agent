@@ -59,6 +59,13 @@ class Order(Base):
     __tablename__ = "orders"
 
     order_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="RESTRICT"),
@@ -154,6 +161,13 @@ class ReturnRequest(Base):
     __tablename__ = "returns"
 
     return_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     order_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("orders.order_id", ondelete="RESTRICT"),

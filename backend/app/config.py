@@ -74,6 +74,9 @@ class Settings:
     email_reply_to_domain: str = ""
     app_base_url: str = "http://localhost:5173"
     inbound_email_webhook_secret: str = ""
+    # Bonus Task 5: Configurable abandoned cart reminder interval (default 2 minutes for live demo)
+    abandoned_cart_minutes: int = 2
+    abandoned_cart_poll_seconds: int = 30
 
 
 def get_settings() -> Settings:
@@ -119,4 +122,6 @@ def get_settings() -> Settings:
         email_reply_to_domain=os.getenv("EMAIL_REPLY_TO_DOMAIN", "").strip(),
         app_base_url=os.getenv("APP_BASE_URL", "http://localhost:5173").strip(),
         inbound_email_webhook_secret=os.getenv("INBOUND_EMAIL_WEBHOOK_SECRET", "").strip(),
+        abandoned_cart_minutes=max(1, int(os.getenv("ABANDONED_CART_MINUTES", "2"))),
+        abandoned_cart_poll_seconds=max(10, int(os.getenv("ABANDONED_CART_POLL_SECONDS", "30"))),
     )

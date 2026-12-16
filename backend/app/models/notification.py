@@ -33,6 +33,9 @@ VALID_EMAIL_EVENTS = (
     "RETURN_CONFIRMATION",
     "RETURN_REJECTED",
     "SUPPORT_HANDOFF",
+    "BACK_IN_STOCK",
+    "ABANDONED_CART_REMINDER",
+    "WEEKLY_STORE_REPORT",
 )
 
 VALID_DELIVERY_STATUSES = (
@@ -64,6 +67,13 @@ class EmailNotification(Base):
     __tablename__ = "email_notifications"
 
     notification_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),
@@ -101,7 +111,8 @@ class EmailNotification(Base):
         CheckConstraint(
             "event_type IN ('ORDER_CONFIRMATION', 'ORDER_CANCELLED', 'SHIPPING_UPDATE', "
             "'DELIVERY_UPDATE', 'RETURN_REASON_PROMPT', 'RETURN_CONFIRMATION', "
-            "'RETURN_REJECTED', 'SUPPORT_HANDOFF')",
+            "'RETURN_REJECTED', 'SUPPORT_HANDOFF', 'BACK_IN_STOCK', "
+            "'ABANDONED_CART_REMINDER', 'WEEKLY_STORE_REPORT')",
             name="ck_email_notifications_valid_event",
         ),
         CheckConstraint(
@@ -171,6 +182,13 @@ class EmailReturnConversation(Base):
     __tablename__ = "email_return_conversations"
 
     conversation_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),

@@ -22,6 +22,13 @@ class AdminInvitationCode(Base):
     __tablename__ = "admin_invitation_codes"
 
     invite_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     code_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     code_prefix: Mapped[str] = mapped_column(String(20), nullable=False)
     label: Mapped[str] = mapped_column(String(120), nullable=False, default="Admin Invitation")

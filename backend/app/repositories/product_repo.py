@@ -68,6 +68,7 @@ def search_products_in_db(
     max_price: Decimal | float | None = None,
     brand: str | None = None,
     keyword: str | None = None,
+    store_id: int | None = None,
     limit: int = 20,
 ) -> list[Product]:
     """
@@ -84,6 +85,8 @@ def search_products_in_db(
         .join(ProductVariant, Product.product_id == ProductVariant.product_id)
         .where(ProductVariant.stock > 0)
     )
+    if store_id is not None:
+        stmt = stmt.where(Product.store_id == store_id)
 
     norm_category = normalize_category(category)
     if norm_category:
@@ -113,13 +116,15 @@ def search_products_in_db(
     return list(db.scalars(stmt).all())
 
 
-def get_product_by_id(db: Session, product_id: int) -> Product | None:
-    """Fetch a single product along with all its size variants."""
+def get_product_by_id(db: Session, product_id: int, *, store_id: int | None = None) -> Product | None:
+    """Fetch a single product along with all its size variants (optionally scoped by store_id)."""
     stmt = (
         select(Product)
         .options(selectinload(Product.variants))
         .where(Product.product_id == product_id)
     )
+    if store_id is not None:
+        stmt = stmt.where(Product.store_id == store_id)
     return db.scalar(stmt)
 
 

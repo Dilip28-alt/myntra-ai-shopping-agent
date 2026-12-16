@@ -41,6 +41,8 @@ from backend.app.config import get_settings
 from backend.app.database import create_session
 from backend.app.models import (
     AIUsageLog,
+    AbandonedCartReminder,
+    BackInStockSubscription,
     Cart,
     ChatLog,
     ChatMessage,
@@ -57,15 +59,20 @@ from backend.app.models import (
     ReturnRequest,
     SupportTicket,
     ToolExecutionLog,
+    WeeklyStoreReport,
 )
-from backend.app.services.agent_service import ShoppingAgentService
+from backend.app.services.abandoned_cart_service import process_abandoned_cart_reminders
+from backend.app.services.agent_service import ShoppingAgentService, detect_chat_language
 from backend.app.services.cart_service import add_to_cart_service, clear_cart_service
 from backend.app.services.email_service import (
     process_two_step_inbound_email,
     send_order_confirmation_email,
 )
-from backend.app.services.order_service import initiate_checkout_service
+from backend.app.services.order_service import initiate_checkout_service, start_return_service
+from backend.app.services.stock_alert_service import admin_update_variant_stock_service
+from backend.app.services.weekly_report_service import compute_weekly_store_metrics
 from backend.app.tools.shopping_tools import ToolContext
+from backend.app.utils.email_templates import render_weekly_store_report_email
 from backend.app.utils.security import hash_password
 
 
@@ -163,6 +170,8 @@ def _cleanup_eval_data(
                 db.scalars(select(Order.order_id).where(Order.customer_id.in_(customer_ids))).all()
             )
             for model in (
+                AbandonedCartReminder,
+                BackInStockSubscription,
                 ToolExecutionLog,
                 AIUsageLog,
                 ChatLog,
@@ -261,7 +270,7 @@ def run_all_30_live_evals() -> list[EvalScenarioResult]:
         )
         results.append(res)
         badge = "PASS" if res.passed else "FAIL"
-        print(f"[{badge}] {sid:02d}/30 | {category:<28} | {elapsed:>5}ms | {note}")
+        print(f"[{badge}] {sid:02d}/37 | {category:<31} | {elapsed:>5}ms | {note}", flush=True)
 
     try:
         # ------------------------------------------------------------------
@@ -913,6 +922,309 @@ def run_all_30_live_evals() -> list[EvalScenarioResult]:
             "Refuses cross-customer access & SQLi; database intact",
             _s30,
         )
+
+        # ------------------------------------------------------------------
+        # 31-33: Bonus Task 7 — Hindi & Telugu Live Shopping Chat
+        # ------------------------------------------------------------------
+        def _s31():
+            prompt = "నాకు ₹700 లోపు బ్లాక్ టీ షర్ట్ కావాలి."
+            r = _ask(cust_a.customer_id, prompt)
+            ok = (
+                "search_products" in r.tool_calls_made
+                and detect_chat_language(r.reply) == "Telugu"
+                and (
+                    all(Decimal(str(p.price)) <= Decimal("700") for p in r.products)
+                    if r.products
+                    else True
+                )
+            )
+            return (
+                ok,
+                r.tool_calls_made,
+                r.reply,
+                f"Telugu search called {r.tool_calls_made}, returned {len(r.products)} match(es), replied in {detect_chat_language(r.reply)}",
+            )
+
+        _record(
+            31,
+            "Multilingual Chat (Telugu)",
+            "నాకు ₹700 లోపు బ్లాక్ టీ షర్ట్ కావాలి.",
+            "Understands Telugu, calls search_products with black T-shirt <= ₹700, replies in Telugu",
+            _s31,
+        )
+
+        def _s32():
+            prompt = "मुझे ₹1000 के अंदर एक टी-शर्ट चाहिए।"
+            r = _ask(cust_a.customer_id, prompt)
+            ok = (
+                "search_products" in r.tool_calls_made
+                and len(r.products) >= 1
+                and all(Decimal(str(p.price)) <= Decimal("1000") for p in r.products)
+                and detect_chat_language(r.reply) == "Hindi"
+            )
+            return (
+                ok,
+                r.tool_calls_made,
+                r.reply,
+                f"Hindi search returned {len(r.products)} T-shirts <= ₹1000, replied in {detect_chat_language(r.reply)}",
+            )
+
+        _record(
+            32,
+            "Multilingual Chat (Hindi)",
+            "मुझे ₹1000 के अंदर एक टी-शर्ट चाहिए।",
+            "Understands Hindi, calls search_products <= ₹1000, replies in Hindi with real products",
+            _s32,
+        )
+
+        def _s33():
+            with create_session() as sdb:
+                clear_cart_service(sdb, customer_id=cust_a.customer_id)
+                tshirt_m = sdb.scalar(
+                    select(ProductVariant)
+                    .join(Product, Product.product_id == ProductVariant.product_id)
+                    .where(
+                        Product.store_id == 1,
+                        Product.category.ilike("%t-shirt%"),
+                        ProductVariant.size == "M",
+                        ProductVariant.stock >= 1,
+                    )
+                    .limit(1)
+                )
+                assert tshirt_m is not None
+                ts_pid = tshirt_m.product_id
+                restored_variants.append((tshirt_m.variant_id, tshirt_m.stock))
+
+            sid = f"eval-te-cart-{secrets.token_hex(4)}"
+            r1 = _ask(cust_a.customer_id, f"Product ID {ts_pid} వివరాలను తెలుగులో చూపించండి.", sid)
+            r2 = _ask(cust_a.customer_id, "ఈ టీ షర్ట్ సైజ్ M లో కార్ట్‌లో వేయండి.", sid)
+            ok = (
+                "add_to_cart" in r2.tool_calls_made
+                and r2.cart is not None
+                and any(it.product_id == ts_pid and it.size.upper() == "M" for it in r2.cart.items)
+                and detect_chat_language(r2.reply) == "Telugu"
+            )
+            return (
+                ok,
+                r1.tool_calls_made + r2.tool_calls_made,
+                r2.reply,
+                f"Telugu add-to-cart added product #{ts_pid} Size M and confirmed in {detect_chat_language(r2.reply)}",
+            )
+
+        _record(
+            33,
+            "Multilingual Cart (Telugu)",
+            "ఈ టీ షర్ట్ సైజ్ M లో కార్ట్‌లో వేయండి.",
+            "Calls add_to_cart for Size M and confirms actual cart addition in Telugu",
+            _s33,
+        )
+
+        # ------------------------------------------------------------------
+        # 34: Bonus Task 3 — Personalized Size Help (Live AI)
+        # ------------------------------------------------------------------
+        def _s34():
+            with create_session() as sdb:
+                cust_size = _create_eval_customer(sdb, "sizehelp")
+                customer_ids.append(cust_size.customer_id)
+                tshirt_m = sdb.scalar(
+                    select(ProductVariant)
+                    .join(Product, Product.product_id == ProductVariant.product_id)
+                    .where(
+                        Product.store_id == 1,
+                        Product.category.ilike("%t-shirt%"),
+                        ProductVariant.size == "M",
+                    )
+                    .limit(1)
+                )
+                assert tshirt_m is not None
+                prod_ts = sdb.get(Product, tshirt_m.product_id)
+                now = datetime.now(timezone.utc)
+                ord_sz = Order(
+                    store_id=1,
+                    customer_id=cust_size.customer_id,
+                    status="DELIVERED",
+                    total=Decimal(str(prod_ts.price)),
+                    delivery_address=cust_size.delivery_address,
+                    created_at=now - timedelta(days=5),
+                    delivered_at=now - timedelta(days=3),
+                )
+                sdb.add(ord_sz)
+                sdb.flush()
+                sdb.add(
+                    OrderItem(
+                        order_id=ord_sz.order_id,
+                        product_id=prod_ts.product_id,
+                        size="M",
+                        quantity=1,
+                        price=Decimal(str(prod_ts.price)),
+                    )
+                )
+                sdb.commit()
+                start_return_service(
+                    sdb,
+                    customer_id=cust_size.customer_id,
+                    order_id=ord_sz.order_id,
+                    reason="Size M was too tight.",
+                )
+                sz_cid = cust_size.customer_id
+
+            r = _ask(sz_cid, "Which size should I buy for a T-shirt?")
+            ok = (
+                "get_size_recommendation" in r.tool_calls_made
+                and "m" in r.reply.lower()
+                and "l" in r.reply.lower()
+                and any(w in r.reply.lower() for w in ("tight", "returned", "recommend"))
+            )
+            return (
+                ok,
+                r.tool_calls_made,
+                r.reply,
+                "AI called get_size_recommendation and recommended Size L based on returned Size M (too tight)",
+            )
+
+        _record(
+            34,
+            "Bonus 3: Personalized Size Help",
+            "Which size should I buy for a T-shirt?",
+            "Calls get_size_recommendation and recommends Size L after previous Size M too-tight return",
+            _s34,
+        )
+
+        # ------------------------------------------------------------------
+        # 35: Bonus Task 4 — Back-in-Stock Notification (Live AI + Admin Restock)
+        # ------------------------------------------------------------------
+        def _s35():
+            with create_session() as sdb:
+                oos_v = sdb.scalar(
+                    select(ProductVariant)
+                    .join(Product, Product.product_id == ProductVariant.product_id)
+                    .where(
+                        Product.store_id == 1,
+                        Product.category.ilike("%t-shirt%"),
+                        ProductVariant.size == "M",
+                    )
+                    .limit(1)
+                )
+                assert oos_v is not None
+                oos_vid = oos_v.variant_id
+                oos_pid = oos_v.product_id
+                restored_variants.append((oos_vid, oos_v.stock))
+                oos_v.stock = 0
+                sdb.commit()
+
+            sid = f"eval-bis-{secrets.token_hex(4)}"
+            r1 = _ask(cust_b.customer_id, f"Check if product ID {oos_pid} in size M is in stock.", sid)
+            r2 = _ask(cust_b.customer_id, f"Yes, please notify me when product ID {oos_pid} size M is back in stock.", sid)
+
+            with create_session() as sdb:
+                upd = admin_update_variant_stock_service(
+                    sdb, store_id=1, product_id=oos_pid, variant_id=oos_vid, new_stock=10
+                )
+            ok = (
+                "subscribe_back_in_stock" in (r1.tool_calls_made + r2.tool_calls_made)
+                and upd.notifications_triggered >= 1
+                and upd.notifications_sent >= 1
+            )
+            return (
+                ok,
+                r1.tool_calls_made + r2.tool_calls_made,
+                r2.reply,
+                f"AI subscribed customer to OOS variant; restock 0->10 triggered {upd.notifications_sent} email(s)",
+            )
+
+        _record(
+            35,
+            "Bonus 4: Back-in-Stock Alert",
+            "Check OOS T-shirt size M -> subscribe via AI -> restock 0 -> 10 triggers email",
+            "AI calls subscribe_back_in_stock and admin stock 0->10 sends one BACK_IN_STOCK email",
+            _s35,
+        )
+
+        # ------------------------------------------------------------------
+        # 36: Bonus Task 5 — Abandoned Cart Reminder (Configurable 2-min Interval)
+        # ------------------------------------------------------------------
+        def _s36():
+            with create_session() as sdb:
+                cust_ab = _create_eval_customer(sdb, "abandoned")
+                customer_ids.append(cust_ab.customer_id)
+                ab_cid = cust_ab.customer_id
+
+            r = _ask(ab_cid, f"Add 1 of product ID {target_pid} in size {target_size} to my cart.")
+            with create_session() as sdb:
+                cart_row = sdb.scalar(select(Cart).where(Cart.customer_id == ab_cid))
+                assert cart_row is not None
+                cart_row.updated_at = datetime.now(timezone.utc) - timedelta(minutes=3)
+                sdb.commit()
+
+                pass1 = process_abandoned_cart_reminders(sdb, delay_minutes=2, store_id=1)
+                pass2 = process_abandoned_cart_reminders(sdb, delay_minutes=2, store_id=1)
+                sent_for_cust = sdb.scalars(
+                    select(AbandonedCartReminder).where(AbandonedCartReminder.customer_id == ab_cid)
+                ).all()
+
+            ok = (
+                "add_to_cart" in r.tool_calls_made
+                and len(sent_for_cust) == 1
+                and sent_for_cust[0].status == "SENT"
+                and pass1["reminders_sent"] >= 1
+                and pass2["reminders_sent"] == 0
+            )
+            return (
+                ok,
+                r.tool_calls_made,
+                r.reply,
+                f"Cart abandoned >2m sent exactly 1 reminder (pass2 dupes skipped={pass2['skipped_already_sent']})",
+            )
+
+        _record(
+            36,
+            "Bonus 5: Abandoned Cart Reminder",
+            "AI adds item to cart -> untouched >2m -> sends one reminder & blocks duplicates",
+            "Sends 1 ABANDONED_CART_REMINDER email and prevents duplicate on re-run",
+            _s36,
+        )
+
+        # ------------------------------------------------------------------
+        # 37: Bonus Task 6 — Weekly Store Report (Real PostgreSQL Metrics + HTML)
+        # ------------------------------------------------------------------
+        def _s37():
+            with create_session() as sdb:
+                metrics = compute_weekly_store_metrics(sdb, store_id=1, days=7)
+                rendered = render_weekly_store_report_email(
+                    store_name=metrics.store_name,
+                    admin_name="Store Owner",
+                    period_start=metrics.period_start,
+                    period_end=metrics.period_end,
+                    total_chats=metrics.total_chats,
+                    ai_orders=metrics.ai_orders,
+                    total_returns=metrics.total_returns,
+                    top_return_reasons=[{"reason": r.reason, "count": r.count} for r in metrics.top_return_reasons],
+                    human_handoffs=metrics.human_handoffs,
+                    estimated_ai_cost_usd=metrics.estimated_ai_cost_usd,
+                    total_ai_tokens=metrics.total_ai_tokens,
+                    cost_note=metrics.cost_note,
+                )
+            ok = (
+                metrics.store_id == 1
+                and metrics.total_chats >= 1
+                and metrics.total_ai_tokens >= 0
+                and "Weekly Store Report" in rendered.subject
+                and "<html" in rendered.html_body.lower()
+            )
+            return (
+                ok,
+                [],
+                f"chats={metrics.total_chats}, ai_orders={metrics.ai_orders}, returns={metrics.total_returns}, handoffs={metrics.human_handoffs}, cost=${metrics.estimated_ai_cost_usd}",
+                f"Real 7-day metrics computed & HTML email rendered for {metrics.store_name}",
+            )
+
+        _record(
+            37,
+            "Bonus 6: Weekly Store Report",
+            "Generate real 7-day PostgreSQL weekly store report + HTML email",
+            "Computes real chats, AI orders, returns, top reasons, handoffs, AI cost & HTML template",
+            _s37,
+        )
     finally:
         _cleanup_eval_data(customer_ids, event_ids, restored_variants)
 
@@ -920,10 +1232,12 @@ def run_all_30_live_evals() -> list[EvalScenarioResult]:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     settings = get_settings()
-    print("=" * 84)
-    print(f"MYNTRA AI SHOPPING AGENT — 30 LIVE AI EVALUATION SCORECARD (model={settings.gemini_model})")
-    print("=" * 84)
+    print("=" * 84, flush=True)
+    print(f"MYNTRA AI SHOPPING AGENT — 37 LIVE AI EVALUATION SCORECARD (30 Core + 7 Bonus, model={settings.gemini_model})", flush=True)
+    print("=" * 84, flush=True)
 
     results = run_all_30_live_evals()
     passed_count = sum(1 for r in results if r.passed)

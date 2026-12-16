@@ -48,6 +48,13 @@ class PendingCheckout(Base):
     __tablename__ = "pending_checkouts"
 
     checkout_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),

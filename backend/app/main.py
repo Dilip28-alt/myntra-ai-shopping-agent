@@ -26,6 +26,10 @@ from backend.app.api.notifications import router as notifications_router
 from backend.app.api.orders import router as orders_router
 from backend.app.api.products import router as products_router
 from backend.app.database import check_database_connection
+from backend.app.services.bonus_schedulers import (
+    start_bonus_schedulers,
+    stop_bonus_schedulers,
+)
 from backend.app.services.imap_reply_watcher import (
     start_imap_watcher_if_configured,
     stop_imap_watcher,
@@ -36,9 +40,11 @@ from backend.app.utils.exceptions import ShoppingAppError
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     start_imap_watcher_if_configured()
+    start_bonus_schedulers()
     try:
         yield
     finally:
+        stop_bonus_schedulers()
         stop_imap_watcher()
 
 

@@ -170,6 +170,7 @@ def initiate_checkout_service(db: Session, customer_id: int) -> CheckoutSummaryO
     pending = get_pending_checkout_by_customer(db, customer_id, for_update=True)
     if pending is None:
         pending = PendingCheckout(
+            store_id=customer.store_id,
             customer_id=customer_id,
             confirmation_token=token,
             cart_snapshot_hash=snapshot_hash,
@@ -384,6 +385,7 @@ def place_order_service(db: Session, customer_id: int) -> OrderOut:
 
         # 5. Create Order & OrderItems
         order = Order(
+            store_id=customer.store_id,
             customer_id=customer_id,
             status="CONFIRMED",
             total=official_total,
@@ -522,6 +524,7 @@ def start_return_service(
         )
 
     ret = ReturnRequest(
+        store_id=order.store_id,
         order_id=order.order_id,
         reason=clean_reason,
         status="REQUESTED",

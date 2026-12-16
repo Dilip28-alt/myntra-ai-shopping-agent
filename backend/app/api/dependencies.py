@@ -94,9 +94,44 @@ def require_admin_user(
     return user
 
 
+def get_optional_current_user(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+) -> Customer | None:
+    """Return the authenticated user if a valid Bearer token is provided, else None."""
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        return None
+    try:
+        payload = decode_access_token(parts[1].strip())
+        jti = str(payload["jti"])
+        user_id = int(payload["sub"])
+        session_row = db.scalar(select(AuthSession).where(AuthSession.jti == jti))
+        if session_row is None or session_row.revoked_at is not None:
+            return None
+        now = datetime.now(timezone.utc)
+        expires_at = session_row.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if now > expires_at:
+            return None
+        user = db.get(Customer, user_id)
+        if user is None or not user.is_active:
+            return None
+        return user
+    except Exception:
+        return None
+
+
 def get_tool_context(
     db: Session = Depends(get_db),
     current_customer: Customer = Depends(get_current_customer),
 ) -> ToolContext:
-    """Build a trusted `ToolContext` bound strictly to the authenticated customer's JWT session."""
-    return ToolContext(db=db, customer_id=current_customer.customer_id)
+    """Build a trusted `ToolContext` bound strictly to the authenticated customer's JWT session & store."""
+    return ToolContext(
+        db=db,
+        customer_id=current_customer.customer_id,
+        store_id=current_customer.store_id,
+    )

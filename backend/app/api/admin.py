@@ -63,7 +63,26 @@ from backend.app.services.email_service import (
     list_admin_return_conversations,
     retry_email_notification_service,
 )
+from backend.app.services.abandoned_cart_service import process_abandoned_cart_reminders
 from backend.app.services.imap_reply_watcher import sync_gmail_inbound_replies
+from backend.app.services.stock_alert_service import (
+    AdminCreateProductRequest,
+    AdminProductOut,
+    AdminUpdateStockRequest,
+    AdminUpdateStockResult,
+    BackInStockSubscriptionOut,
+    admin_create_product_service,
+    admin_list_products_service,
+    admin_update_variant_stock_service,
+    list_admin_stock_alerts_service,
+)
+from backend.app.services.weekly_report_service import (
+    WeeklyStoreMetricsOut,
+    WeeklyStoreReportOut,
+    compute_weekly_store_metrics,
+    generate_and_send_weekly_report,
+    list_weekly_store_reports,
+)
 
 admin_router = APIRouter(prefix="/api/admin", tags=["Admin Dashboard"])
 support_router = APIRouter(prefix="/api/support", tags=["Human Support Handoff"])
@@ -93,128 +112,142 @@ def customer_support_handoff(
 @admin_router.get(
     "/analytics",
     response_model=AdminAnalyticsOut,
-    dependencies=[Depends(require_admin_user)],
-    summary="Get live operational & AI analytics",
+    summary="Get live operational & AI analytics (scoped to authenticated admin's store)",
 )
-def admin_analytics_endpoint(db: Session = Depends(get_db)) -> AdminAnalyticsOut:
-    return get_admin_analytics(db)
+def admin_analytics_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> AdminAnalyticsOut:
+    return get_admin_analytics(db, store_id=current_admin.store_id)
 
 
 @admin_router.get(
     "/analytics/daily",
     response_model=DailyAnalyticsReportOut,
-    dependencies=[Depends(require_admin_user)],
     summary="Get daily breakdown of chats, orders, returns, handoffs, and actual Gemini AI cost",
 )
 def admin_daily_analytics_endpoint(
     days: int = Query(default=14, ge=1, le=90),
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> DailyAnalyticsReportOut:
-    return get_admin_daily_analytics(db, days=days)
+    return get_admin_daily_analytics(db, store_id=current_admin.store_id, days=days)
 
 
 @admin_router.get(
     "/tool-logs",
     response_model=list[ToolExecutionLogOut],
-    dependencies=[Depends(require_admin_user)],
     summary="Inspect detailed PII-masked AI tool execution logs (input JSON, output JSON, status, timestamp)",
 )
 def admin_tool_logs_endpoint(
     tool_name: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=300),
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> list[ToolExecutionLogOut]:
-    return list_admin_tool_logs(db, tool_name=tool_name, limit=limit)
+    return list_admin_tool_logs(db, store_id=current_admin.store_id, tool_name=tool_name, limit=limit)
 
 
 @admin_router.get(
     "/orders",
     response_model=list[AdminOrderOut],
-    dependencies=[Depends(require_admin_user)],
-    summary="List all orders for admin management",
+    summary="List orders for the authenticated admin's store",
 )
 def admin_orders_endpoint(
     status: str | None = Query(default=None),
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> list[AdminOrderOut]:
-    return list_admin_orders(db, status=status)
+    return list_admin_orders(db, store_id=current_admin.store_id, status=status)
 
 
 @admin_router.patch(
     "/orders/{order_id}/status",
     response_model=AdminOrderOut,
-    dependencies=[Depends(require_admin_user)],
     summary="Update order status (triggers shipping/delivery email notifications)",
 )
 def admin_update_order_status_endpoint(
     order_id: int,
     payload: UpdateOrderStatusRequest,
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> AdminOrderOut:
-    return admin_update_order_status(db, order_id=order_id, new_status=payload.status)
+    return admin_update_order_status(
+        db,
+        order_id=order_id,
+        new_status=payload.status,
+        store_id=current_admin.store_id,
+    )
 
 
 @admin_router.get(
     "/returns",
     response_model=list[AdminReturnOut],
-    dependencies=[Depends(require_admin_user)],
-    summary="List all return requests",
+    summary="List return requests for the authenticated admin's store",
 )
 def admin_returns_endpoint(
     status: str | None = Query(default=None),
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> list[AdminReturnOut]:
-    return list_admin_returns(db, status=status)
+    return list_admin_returns(db, store_id=current_admin.store_id, status=status)
 
 
 @admin_router.patch(
     "/returns/{return_id}/status",
     response_model=AdminReturnOut,
-    dependencies=[Depends(require_admin_user)],
     summary="Advance return request status",
 )
 def admin_update_return_status_endpoint(
     return_id: int,
     payload: UpdateReturnStatusRequest,
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> AdminReturnOut:
-    return admin_update_return_status(db, return_id=return_id, new_status=payload.status)
+    return admin_update_return_status(
+        db,
+        return_id=return_id,
+        new_status=payload.status,
+        store_id=current_admin.store_id,
+    )
 
 
 @admin_router.get(
     "/chats",
     response_model=list[ChatLogOut],
-    dependencies=[Depends(require_admin_user)],
-    summary="Monitor AI shopping assistant conversations",
+    summary="Monitor AI shopping assistant conversations for the authenticated admin's store",
 )
-def admin_chats_endpoint(db: Session = Depends(get_db)) -> list[ChatLogOut]:
-    return list_admin_chat_logs(db)
+def admin_chats_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[ChatLogOut]:
+    return list_admin_chat_logs(db, store_id=current_admin.store_id)
 
 
 @admin_router.get(
     "/support-tickets",
     response_model=list[SupportTicketOut],
-    dependencies=[Depends(require_admin_user)],
-    summary="List human support handoff tickets",
+    summary="List human support handoff tickets for the authenticated admin's store",
 )
 def admin_support_tickets_endpoint(
     status: str | None = Query(default=None),
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> list[SupportTicketOut]:
-    return list_admin_support_tickets(db, status=status)
+    return list_admin_support_tickets(db, store_id=current_admin.store_id, status=status)
 
 
 @admin_router.get(
     "/support-tickets/{ticket_id}",
     response_model=SupportTicketDetailOut,
-    dependencies=[Depends(require_admin_user)],
     summary="Open a support ticket with its short chat summary and full conversation history",
 )
 def admin_support_ticket_detail_endpoint(
     ticket_id: int,
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> SupportTicketDetailOut:
-    return get_admin_support_ticket_detail(db, ticket_id=ticket_id)
+    return get_admin_support_ticket_detail(db, ticket_id=ticket_id, store_id=current_admin.store_id)
 
 
 @admin_router.post(
@@ -240,17 +273,18 @@ def admin_reply_support_ticket_endpoint(
 @admin_router.patch(
     "/support-tickets/{ticket_id}",
     response_model=SupportTicketOut,
-    dependencies=[Depends(require_admin_user)],
     summary="Assign agent or resolve a human support ticket",
 )
 def admin_update_support_ticket_endpoint(
     ticket_id: int,
     payload: UpdateSupportTicketRequest,
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> SupportTicketOut:
     return admin_update_support_ticket(
         db,
         ticket_id=ticket_id,
+        store_id=current_admin.store_id,
         status=payload.status,
         assigned_agent=payload.assigned_agent,
         resolution_notes=payload.resolution_notes,
@@ -260,63 +294,75 @@ def admin_update_support_ticket_endpoint(
 @admin_router.get(
     "/notifications",
     response_model=list[EmailNotificationOut],
-    dependencies=[Depends(require_admin_user)],
-    summary="Audit log of automated customer emails",
+    summary="Audit log of automated customer emails for the authenticated admin's store",
 )
-def admin_notifications_endpoint(db: Session = Depends(get_db)) -> list[EmailNotificationOut]:
-    return list_all_notifications_admin(db)
+def admin_notifications_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[EmailNotificationOut]:
+    return list_all_notifications_admin(db, store_id=current_admin.store_id)
 
 
 @admin_router.post(
     "/notifications/{notification_id}/retry",
     response_model=EmailNotificationOut,
-    dependencies=[Depends(require_admin_user)],
     summary="Safely retry a FAILED or simulated email notification",
 )
 def admin_retry_notification_endpoint(
     notification_id: int,
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> EmailNotificationOut:
-    return retry_email_notification_service(db, notification_id=notification_id)
+    return retry_email_notification_service(
+        db,
+        notification_id=notification_id,
+        store_id=current_admin.store_id,
+    )
 
 
 @admin_router.post(
     "/emails/sync-inbox",
-    dependencies=[Depends(require_admin_user)],
     summary="Poll Gmail inbox via IMAP for customer RETURN email replies immediately",
 )
-def admin_sync_gmail_inbox_endpoint(db: Session = Depends(get_db)) -> dict:
+def admin_sync_gmail_inbox_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> dict:
     return sync_gmail_inbound_replies(db)
 
 
 @admin_router.get(
     "/emails/return-conversations",
     response_model=list[EmailReturnConversationOut],
-    dependencies=[Depends(require_admin_user)],
     summary="List active and completed two-step email return conversations",
 )
-def admin_return_conversations_endpoint(db: Session = Depends(get_db)) -> list[EmailReturnConversationOut]:
-    return list_admin_return_conversations(db)
+def admin_return_conversations_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[EmailReturnConversationOut]:
+    return list_admin_return_conversations(db, store_id=current_admin.store_id)
 
 
 # ==============================================================================
-# Admin Invitation Code Management (Authenticated ADMINs Only)
+# Admin Invitation Code Management (Authenticated ADMINs Only — Scoped to Store)
 # ==============================================================================
 @admin_router.get(
     "/invitations",
     response_model=list[InvitationCodeOut],
-    dependencies=[Depends(require_admin_user)],
-    summary="List admin invitation codes (hashes/secrets never returned)",
+    summary="List admin invitation codes for the authenticated admin's store",
 )
-def list_invitations_endpoint(db: Session = Depends(get_db)) -> list[InvitationCodeOut]:
-    return list_admin_invitations_service(db)
+def list_invitations_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[InvitationCodeOut]:
+    return list_admin_invitations_service(db, store_id=current_admin.store_id)
 
 
 @admin_router.post(
     "/invitations",
     response_model=CreatedInvitationOut,
     status_code=201,
-    summary="Generate a new revocable admin invitation code",
+    summary="Generate a new revocable admin invitation code bound strictly to this store",
 )
 def create_invitation_endpoint(
     payload: CreateInvitationRequest,
@@ -326,6 +372,7 @@ def create_invitation_endpoint(
     return create_admin_invitation_service(
         db,
         created_by_id=current_admin.customer_id,
+        store_id=current_admin.store_id,
         label=payload.label,
         max_uses=payload.max_uses,
         expires_in_days=payload.expires_in_days,
@@ -335,11 +382,143 @@ def create_invitation_endpoint(
 @admin_router.post(
     "/invitations/{invite_id}/revoke",
     response_model=InvitationCodeOut,
-    dependencies=[Depends(require_admin_user)],
-    summary="Immediately revoke an admin invitation code",
+    summary="Immediately revoke an admin invitation code for this store",
 )
 def revoke_invitation_endpoint(
     invite_id: int,
     db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
 ) -> InvitationCodeOut:
-    return revoke_admin_invitation_service(db, invite_id=invite_id)
+    return revoke_admin_invitation_service(
+        db,
+        invite_id=invite_id,
+        store_id=current_admin.store_id,
+    )
+
+
+# ==============================================================================
+# Store Inventory & Back-in-Stock Alerts (Bonus Task 4 + Multi-Store Catalog)
+# ==============================================================================
+@admin_router.get(
+    "/products",
+    response_model=list[AdminProductOut],
+    summary="List products and variant stocks strictly belonging to the authenticated admin's store",
+)
+def admin_list_products_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[AdminProductOut]:
+    return admin_list_products_service(db, store_id=current_admin.store_id)
+
+
+@admin_router.post(
+    "/products",
+    response_model=AdminProductOut,
+    status_code=201,
+    summary="Add a new product to the authenticated admin's store",
+)
+def admin_create_product_endpoint(
+    payload: AdminCreateProductRequest,
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> AdminProductOut:
+    return admin_create_product_service(db, store_id=current_admin.store_id, payload=payload)
+
+
+@admin_router.patch(
+    "/products/{product_id}/variants/{variant_id}/stock",
+    response_model=AdminUpdateStockResult,
+    summary="Update variant stock (triggers back-in-stock emails when stock transitions 0 -> >0)",
+)
+def admin_update_variant_stock_endpoint(
+    product_id: int,
+    variant_id: int,
+    payload: AdminUpdateStockRequest,
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> AdminUpdateStockResult:
+    return admin_update_variant_stock_service(
+        db,
+        store_id=current_admin.store_id,
+        product_id=product_id,
+        variant_id=variant_id,
+        new_stock=payload.stock,
+    )
+
+
+@admin_router.get(
+    "/stock-alerts",
+    response_model=list[BackInStockSubscriptionOut],
+    summary="List customer back-in-stock notification subscriptions for this store",
+)
+def admin_stock_alerts_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[BackInStockSubscriptionOut]:
+    return list_admin_stock_alerts_service(db, store_id=current_admin.store_id)
+
+
+# ==============================================================================
+# Abandoned Cart Reminders (Bonus Task 5)
+# ==============================================================================
+@admin_router.post(
+    "/abandoned-carts/run",
+    summary="Run abandoned cart reminder scan immediately for this store",
+)
+def admin_run_abandoned_carts_endpoint(
+    delay_minutes: int | None = Query(default=None, ge=0, le=10080),
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> dict:
+    return process_abandoned_cart_reminders(
+        db,
+        delay_minutes=delay_minutes,
+        store_id=current_admin.store_id,
+    )
+
+
+# ==============================================================================
+# Weekly Store Report (Bonus Task 6)
+# ==============================================================================
+@admin_router.get(
+    "/weekly-report/preview",
+    response_model=WeeklyStoreMetricsOut,
+    summary="Preview real 7-day weekly store metrics strictly for this store",
+)
+def admin_weekly_report_preview_endpoint(
+    days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> WeeklyStoreMetricsOut:
+    return compute_weekly_store_metrics(db, store_id=current_admin.store_id, days=days)
+
+
+@admin_router.post(
+    "/weekly-report/send-now",
+    response_model=WeeklyStoreReportOut,
+    summary="Generate and immediately email the weekly store report to the authenticated store admin",
+)
+def admin_weekly_report_send_now_endpoint(
+    days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> WeeklyStoreReportOut:
+    return generate_and_send_weekly_report(
+        db,
+        store_id=current_admin.store_id,
+        admin_user=current_admin,
+        trigger_type="MANUAL",
+        days=days,
+    )
+
+
+@admin_router.get(
+    "/weekly-report/history",
+    response_model=list[WeeklyStoreReportOut],
+    summary="List previously generated weekly store reports for this store",
+)
+def admin_weekly_report_history_endpoint(
+    db: Session = Depends(get_db),
+    current_admin: Customer = Depends(require_admin_user),
+) -> list[WeeklyStoreReportOut]:
+    return list_weekly_store_reports(db, store_id=current_admin.store_id)

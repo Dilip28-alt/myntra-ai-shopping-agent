@@ -51,6 +51,17 @@ class ToolContext:
     db: Session
     customer_id: int
     session_id: str | None = None
+    store_id: int | None = None
+
+
+def _resolve_store_id(ctx: ToolContext) -> int:
+    """Derive the customer's authoritative store_id from backend context / PostgreSQL."""
+    if ctx.store_id is not None:
+        return int(ctx.store_id)
+    from backend.app.models import Customer
+
+    cust = ctx.db.get(Customer, ctx.customer_id)
+    return int(cust.store_id) if cust is not None else 1
 
 
 # ==============================================================================
@@ -66,7 +77,7 @@ def search_products(
     brand: str | None = None,
     keyword: str | None = None,
 ) -> dict[str, Any]:
-    """Search real PostgreSQL products matching filters with actual live stock."""
+    """Search real PostgreSQL products matching filters with actual live stock (tenant-isolated)."""
     result = search_products_service(
         ctx.db,
         category=category,
@@ -75,6 +86,7 @@ def search_products(
         max_price=max_price,
         brand=brand,
         keyword=keyword,
+        store_id=_resolve_store_id(ctx),
     )
     return result.model_dump(mode="json")
 
@@ -83,8 +95,8 @@ def search_products(
 # 2. get_product
 # ==============================================================================
 def get_product(ctx: ToolContext, *, product_id: int) -> dict[str, Any]:
-    """Return full product details and per-size stock from PostgreSQL."""
-    result = get_product_service(ctx.db, product_id=product_id)
+    """Return full product details and per-size stock from PostgreSQL (tenant-isolated)."""
+    result = get_product_service(ctx.db, product_id=product_id, store_id=_resolve_store_id(ctx))
     return result.model_dump(mode="json")
 
 
@@ -263,6 +275,46 @@ def request_human_support(
     return result.model_dump(mode="json")
 
 
+# ==============================================================================
+# Bonus Task 3: Personalized Size Help (Authenticated Customer History Only)
+# ==============================================================================
+def get_size_recommendation(
+    ctx: ToolContext,
+    *,
+    category: str | None = None,
+) -> dict[str, Any]:
+    """Recommend a size using ONLY the authenticated customer's real order & return history."""
+    from backend.app.services.size_help_service import get_personalized_size_recommendation
+
+    return get_personalized_size_recommendation(
+        ctx.db,
+        customer_id=ctx.customer_id,
+        store_id=_resolve_store_id(ctx),
+        category=category,
+    )
+
+
+# ==============================================================================
+# Bonus Task 4: Back-in-Stock Notifications (Out-of-Stock Size Alert)
+# ==============================================================================
+def subscribe_back_in_stock(
+    ctx: ToolContext,
+    *,
+    product_id: int,
+    size: str,
+) -> dict[str, Any]:
+    """Subscribe the authenticated customer's registered email to a back-in-stock alert."""
+    from backend.app.services.stock_alert_service import subscribe_back_in_stock_service
+
+    return subscribe_back_in_stock_service(
+        ctx.db,
+        customer_id=ctx.customer_id,
+        store_id=_resolve_store_id(ctx),
+        product_id=product_id,
+        size=size,
+    )
+
+
 # Registry mapping tool names to backend functions (used by Gemini AI agent & Day 5 MCP)
 TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
     "search_products": search_products,
@@ -282,10 +334,12 @@ TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
     "start_return": start_return,
     "get_my_orders": get_my_orders,
     "request_human_support": request_human_support,
+    "get_size_recommendation": get_size_recommendation,
+    "subscribe_back_in_stock": subscribe_back_in_stock,
 }
 
 # Arguments that must NEVER be accepted from external/AI tool calls
-FORBIDDEN_TOOL_ARGS = {"customer_id", "price", "unit_price", "discount", "stock", "confirmed"}
+FORBIDDEN_TOOL_ARGS = {"customer_id", "store_id", "price", "unit_price", "discount", "stock", "confirmed"}
 
 
 def execute_tool(

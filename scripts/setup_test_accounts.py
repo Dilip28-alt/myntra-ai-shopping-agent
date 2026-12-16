@@ -151,13 +151,19 @@ def main() -> None:
     print("=" * 72)
     print("DEDICATED TEST ACCOUNTS READY (SEPARATE FROM PERSONAL ACCOUNTS)")
     print("=" * 72)
-    print(f"[CUSTOMER] status={cust_state} | id={cust.customer_id} | email={cust.email} | role={cust.role}")
+    print(
+        f"[CUSTOMER] status={cust_state} | id={cust.customer_id} | store_id={cust.store_id} "
+        f"| email={cust.email} | role={cust.role}"
+    )
     if cust_pw:
         print(f"           temporary_password={cust_pw}")
     else:
         print("           password unchanged (re-run with --reset-passwords to rotate)")
     print("-" * 72)
-    print(f"[ADMIN]    status={admin_state} | id={admin.customer_id} | email={admin.email} | role={admin.role}")
+    print(
+        f"[ADMIN]    status={admin_state} | id={admin.customer_id} | store_id={admin.store_id} "
+        f"| email={admin.email} | role={admin.role}"
+    )
     if admin_pw:
         print(f"           temporary_password={admin_pw}")
     else:

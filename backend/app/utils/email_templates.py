@@ -571,3 +571,226 @@ def render_support_handoff_email(
         footer_note="A human specialist will reply directly in your Myntra AI chat.",
     )
     return RenderedEmail(subject=subject, text_body=text_body, html_body=html_body)
+
+
+def render_back_in_stock_email(
+    *,
+    customer_name: str,
+    store_name: str,
+    product_name: str,
+    brand: str,
+    colour: str,
+    size: str,
+    price: Decimal,
+    available_stock: int,
+) -> RenderedEmail:
+    """Render Back-in-Stock alert email when an out-of-stock variant is restocked."""
+    full_name = f"{brand} {product_name}".strip()
+    subject = f"Back in Stock: {full_name} (Size {size}) at {store_name}!"
+    text_body = (
+        f"Hi {customer_name},\n\n"
+        f"Good news! The item you asked to be notified about is back in stock at {store_name}:\n\n"
+        f"  Product: {full_name}\n"
+        f"  Colour: {colour}\n"
+        f"  Size: {size}\n"
+        f"  Price: {_format_inr(price)}\n"
+        f"  Available Stock: {available_stock} piece(s)\n\n"
+        f"Open your shopping assistant chat now to add it to your cart before it sells out again!\n\n"
+        f"— {store_name} AI Shopping Assistant"
+    )
+    body_html = f"""
+      <h1 style="margin:0 0 8px;font-size:20px;color:#282c3f;">It's Back in Stock, {html.escape(customer_name)}!</h1>
+      <p style="margin:0 0 16px;font-size:14px;color:#535766;line-height:1.5;">
+        The size you subscribed for at <strong>{html.escape(store_name)}</strong> is available again.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fff5f7;border:1px solid #ffd6e0;border-radius:10px;padding:14px;margin-bottom:16px;font-size:13px;">
+        <tr><td style="padding:4px 0;"><strong>Product:</strong> {html.escape(full_name)}</td></tr>
+        <tr><td style="padding:4px 0;"><strong>Colour / Size:</strong> {html.escape(colour)} • Size {html.escape(size)}</td></tr>
+        <tr><td style="padding:4px 0;"><strong>Price:</strong> <span style="color:#ff3f6c;font-weight:700;">{_format_inr(price)}</span></td></tr>
+        <tr><td style="padding:4px 0;"><strong>Live Stock:</strong> {available_stock} piece(s) ready to ship</td></tr>
+      </table>
+      <p style="margin:0;font-size:13px;color:#535766;">
+        Log in to your AI Shopping Assistant to add <strong>{html.escape(full_name)} (Size {html.escape(size)})</strong> to your bag.
+      </p>
+    """
+    html_body = _wrap_html_layout(
+        title=subject,
+        preheader=f"{full_name} in size {size} is back in stock ({available_stock} available)",
+        badge="Back in Stock",
+        body_html=body_html,
+        footer_note=f"You received this one-time alert because you subscribed to back-in-stock notifications at {store_name}.",
+    )
+    return RenderedEmail(subject=subject, text_body=text_body, html_body=html_body)
+
+
+def render_abandoned_cart_email(
+    *,
+    customer_name: str,
+    store_name: str,
+    items: list[dict],
+    cart_total: Decimal,
+) -> RenderedEmail:
+    """Render Abandoned Cart reminder email listing live items still in the customer's cart."""
+    subject = f"You left items in your cart at {store_name}!"
+    text_lines: list[str] = []
+    html_rows: list[str] = []
+    for item in items:
+        label = f"{item.get('brand', '')} {item.get('product_name', '')}".strip()
+        size = str(item.get("size", ""))
+        qty = int(item.get("quantity", 1))
+        unit_price = Decimal(str(item.get("price", 0)))
+        line_total = unit_price * qty
+        text_lines.append(
+            f"  - {label} | Size: {size} | Qty: {qty} | {_format_inr(line_total)}"
+        )
+        html_rows.append(
+            "<tr>"
+            f"<td style='padding:8px;border-bottom:1px solid #f0f0f2;font-size:13px;font-weight:600;color:#282c3f;'>{html.escape(label)}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #f0f0f2;font-size:13px;color:#535766;text-align:center;'>{html.escape(size)}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #f0f0f2;font-size:13px;color:#535766;text-align:center;'>{qty}</td>"
+            f"<td style='padding:8px;border-bottom:1px solid #f0f0f2;font-size:13px;font-weight:700;color:#282c3f;text-align:right;'>{_format_inr(line_total)}</td>"
+            "</tr>"
+        )
+
+    text_body = (
+        f"Hi {customer_name},\n\n"
+        f"You still have items waiting in your shopping bag at {store_name}:\n\n"
+        + "\n".join(text_lines)
+        + f"\n\nCart Total: {_format_inr(cart_total)}\n\n"
+        f"Return to your AI Shopping Assistant anytime to complete your checkout before stock runs out!\n\n"
+        f"— {store_name} AI Shopping Assistant"
+    )
+    body_html = f"""
+      <h1 style="margin:0 0 8px;font-size:20px;color:#282c3f;">Still thinking it over, {html.escape(customer_name)}?</h1>
+      <p style="margin:0 0 16px;font-size:14px;color:#535766;line-height:1.5;">
+        Your shopping bag at <strong>{html.escape(store_name)}</strong> is still waiting for you:
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:16px;">
+        <thead>
+          <tr style="background-color:#f5f5f6;font-size:11px;text-transform:uppercase;color:#696b79;">
+            <th style="padding:8px;text-align:left;">Product</th>
+            <th style="padding:8px;text-align:center;">Size</th>
+            <th style="padding:8px;text-align:center;">Qty</th>
+            <th style="padding:8px;text-align:right;">Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>{''.join(html_rows)}</tbody>
+      </table>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:14px;">
+        <tr>
+          <td style="font-size:14px;font-weight:700;color:#282c3f;">Cart Total</td>
+          <td align="right" style="font-size:18px;font-weight:800;color:#ff3f6c;">{_format_inr(cart_total)}</td>
+        </tr>
+      </table>
+      <p style="margin:0;font-size:13px;color:#535766;">
+        Open your chat and say <strong>"checkout my cart"</strong> whenever you're ready!
+      </p>
+    """
+    html_body = _wrap_html_layout(
+        title=subject,
+        preheader=f"Items worth {_format_inr(cart_total)} are still waiting in your cart",
+        badge="Cart Reminder",
+        body_html=body_html,
+        footer_note=f"One-time cart reminder from {store_name}. We won't send another reminder for this cart.",
+    )
+    return RenderedEmail(subject=subject, text_body=text_body, html_body=html_body)
+
+
+def render_weekly_store_report_email(
+    *,
+    store_name: str,
+    admin_name: str,
+    period_start: datetime,
+    period_end: datetime,
+    total_chats: int,
+    ai_orders: int,
+    total_returns: int,
+    top_return_reasons: list[dict],
+    human_handoffs: int,
+    estimated_ai_cost_usd: Decimal,
+    total_ai_tokens: int,
+    cost_note: str,
+) -> RenderedEmail:
+    """Render clean HTML + text Weekly Store Performance & AI Cost Report for store owners."""
+    start_str = _format_dt(period_start)
+    end_str = _format_dt(period_end)
+    subject = f"Weekly Store Report — {store_name} ({period_start.strftime('%d %b')} – {period_end.strftime('%d %b %Y')})"
+
+    if top_return_reasons:
+        reasons_text = "\n".join(
+            f"  {idx + 1}. {r['reason']} ({r['count']} return{'s' if r['count'] != 1 else ''})"
+            for idx, r in enumerate(top_return_reasons[:3])
+        )
+        reasons_html = "".join(
+            f"<li style='margin-bottom:6px;font-size:13px;color:#282c3f;'>"
+            f"<strong>{html.escape(str(r['reason']))}</strong> — {int(r['count'])} return(s)</li>"
+            for r in top_return_reasons[:3]
+        )
+    else:
+        reasons_text = "  No returns recorded during this period."
+        reasons_html = "<li style='font-size:13px;color:#696b79;'>No returns recorded during this period.</li>"
+
+    cost_display = f"${Decimal(str(estimated_ai_cost_usd)):.6f}"
+    text_body = (
+        f"Hi {admin_name},\n\n"
+        f"Here is your Weekly Store Report for {store_name}\n"
+        f"Reporting Period: {start_str} to {end_str}\n\n"
+        f"Key Metrics:\n"
+        f"  1. Total Customer Chats: {total_chats}\n"
+        f"  2. Orders Placed Through AI: {ai_orders}\n"
+        f"  3. Total Returns: {total_returns}\n"
+        f"  4. Human Support Handoffs: {human_handoffs}\n"
+        f"  5. Estimated AI Usage Cost: {cost_display} ({total_ai_tokens:,} tokens)\n\n"
+        f"Top 3 Return Reasons:\n{reasons_text}\n\n"
+        f"AI Cost Note: {cost_note}\n\n"
+        f"— {store_name} Admin Analytics"
+    )
+
+    body_html = f"""
+      <h1 style="margin:0 0 6px;font-size:20px;color:#282c3f;">Weekly Store Report</h1>
+      <p style="margin:0 0 18px;font-size:13px;color:#696b79;">
+        <strong>{html.escape(store_name)}</strong> • {html.escape(start_str)} – {html.escape(end_str)}
+      </p>
+
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:separate;border-spacing:8px;margin-bottom:18px;">
+        <tr>
+          <td style="background:#f5f5f6;border-radius:10px;padding:12px;width:50%;">
+            <div style="font-size:11px;text-transform:uppercase;color:#696b79;font-weight:700;">Total Customer Chats</div>
+            <div style="font-size:22px;font-weight:800;color:#282c3f;margin-top:4px;">{total_chats}</div>
+          </td>
+          <td style="background:#fff5f7;border:1px solid #ffd6e0;border-radius:10px;padding:12px;width:50%;">
+            <div style="font-size:11px;text-transform:uppercase;color:#ff3f6c;font-weight:700;">Orders via AI Chat</div>
+            <div style="font-size:22px;font-weight:800;color:#ff3f6c;margin-top:4px;">{ai_orders}</div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#f5f5f6;border-radius:10px;padding:12px;">
+            <div style="font-size:11px;text-transform:uppercase;color:#696b79;font-weight:700;">Total Returns</div>
+            <div style="font-size:22px;font-weight:800;color:#282c3f;margin-top:4px;">{total_returns}</div>
+          </td>
+          <td style="background:#f5f5f6;border-radius:10px;padding:12px;">
+            <div style="font-size:11px;text-transform:uppercase;color:#696b79;font-weight:700;">Human Handoffs</div>
+            <div style="font-size:22px;font-weight:800;color:#282c3f;margin-top:4px;">{human_handoffs}</div>
+          </td>
+        </tr>
+      </table>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:16px;">
+        <div style="font-size:12px;text-transform:uppercase;color:#64748b;font-weight:700;margin-bottom:4px;">Estimated AI Usage Cost</div>
+        <div style="font-size:20px;font-weight:800;color:#0f172a;">{cost_display} <span style="font-size:12px;font-weight:600;color:#64748b;">({total_ai_tokens:,} tokens)</span></div>
+        <div style="font-size:12px;color:#64748b;margin-top:4px;">{html.escape(cost_note)}</div>
+      </div>
+
+      <div style="background:#ffffff;border:1px solid #eaeaec;border-radius:10px;padding:14px;">
+        <div style="font-size:13px;font-weight:700;color:#282c3f;margin-bottom:8px;">Top 3 Return Reasons</div>
+        <ol style="margin:0;padding-left:18px;">{reasons_html}</ol>
+      </div>
+    """
+    html_body = _wrap_html_layout(
+        title=subject,
+        preheader=f"{store_name}: {total_chats} chats, {ai_orders} AI orders, {total_returns} returns",
+        badge="Weekly Report",
+        body_html=body_html,
+        footer_note=f"Metrics are calculated strictly from PostgreSQL records belonging to {store_name}.",
+    )
+    return RenderedEmail(subject=subject, text_body=text_body, html_body=html_body)

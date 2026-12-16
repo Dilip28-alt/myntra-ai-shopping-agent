@@ -46,6 +46,13 @@ class ChatLog(Base):
     __tablename__ = "chat_logs"
 
     log_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),
@@ -75,6 +82,13 @@ class ChatSession(Base):
     __tablename__ = "chat_sessions"
 
     session_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),
@@ -109,6 +123,13 @@ class SupportTicket(Base):
     __tablename__ = "support_tickets"
 
     ticket_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),
@@ -168,6 +189,13 @@ class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
     message_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     session_id: Mapped[str] = mapped_column(
         String(100),
         ForeignKey("chat_sessions.session_id", ondelete="CASCADE"),
@@ -210,6 +238,13 @@ class ToolExecutionLog(Base):
     __tablename__ = "tool_execution_logs"
 
     exec_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),
@@ -244,6 +279,13 @@ class AIUsageLog(Base):
     __tablename__ = "ai_usage_logs"
 
     usage_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    store_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("stores.store_id", ondelete="RESTRICT"),
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.customer_id", ondelete="CASCADE"),

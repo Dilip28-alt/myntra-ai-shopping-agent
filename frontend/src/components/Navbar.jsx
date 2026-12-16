@@ -36,9 +36,16 @@ export default function Navbar({
               </span>
             </div>
             <p className="hidden text-xs text-myntra-muted sm:block">
-              {isAdmin
-                ? 'Authenticated Operations, Support Queue & AI Monitoring'
-                : 'Live PostgreSQL Catalog • Verified Stock & Safe Checkout'}
+              {user?.store_name ? (
+                <>
+                  <span className="font-bold text-myntra-ink">{user.store_name}</span>
+                  <span> • Store #{user.store_id}</span>
+                </>
+              ) : isAdmin ? (
+                'Authenticated Operations, Support Queue & AI Monitoring'
+              ) : (
+                'Live PostgreSQL Catalog • Verified Stock & Safe Checkout'
+              )}
             </p>
           </div>
         </div>

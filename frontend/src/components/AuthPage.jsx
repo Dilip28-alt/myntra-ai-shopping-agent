@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Building2,
   Eye,
   EyeOff,
   KeyRound,
@@ -11,6 +12,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Store,
   User,
   UserPlus,
 } from 'lucide-react';
@@ -29,21 +31,28 @@ const AUTH_MODES = [
     label: 'Customer Register',
     badge: 'New Shopper',
     icon: UserPlus,
-    subtitle: 'Create your shopper account to receive order & return emails at your inbox.',
+    subtitle: 'Choose a store and create your shopper account for order & return emails.',
   },
   {
     id: 'admin_login',
     label: 'Admin Login',
-    badge: 'Operations',
+    badge: 'Store Ops',
     icon: ShieldCheck,
-    subtitle: 'Sign in to access the Admin Operations & AI Monitoring Dashboard.',
+    subtitle: 'Sign in to open your store’s isolated Admin & AI Monitoring Dashboard.',
+  },
+  {
+    id: 'create_store',
+    label: 'Create a New Store',
+    badge: 'New Store',
+    icon: Store,
+    subtitle: 'Launch a brand-new isolated store with its own Store ID, catalog, and admin dashboard.',
   },
   {
     id: 'admin_register',
-    label: 'Admin Register',
-    badge: 'Invite Only',
+    label: 'Join Existing Store',
+    badge: 'Invite Code',
     icon: KeyRound,
-    subtitle: 'Register an administrator account using a backend-verified invitation code.',
+    subtitle: 'Join an existing store as an administrator using a store-specific invitation code.',
   },
 ];
 
@@ -52,8 +61,11 @@ export default function AuthPage({ onAuthSuccess }) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [stores, setStores] = useState([]);
 
   const [form, setForm] = useState({
+    store_name: '',
+    store_id: 1,
     name: '',
     email: '',
     phone: '',
@@ -64,9 +76,27 @@ export default function AuthPage({ onAuthSuccess }) {
     invitation_code: '',
   });
 
+  useEffect(() => {
+    api.auth
+      .listStores()
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setStores(list);
+          setForm((prev) => ({
+            ...prev,
+            store_id: prev.store_id || list[0].store_id,
+          }));
+        }
+      })
+      .catch(() => {
+        // Fallback silently; backend still validates store_id
+      });
+  }, []);
+
   const activeMode = AUTH_MODES.find((m) => m.id === mode) || AUTH_MODES[0];
-  const isRegister = mode === 'customer_register' || mode === 'admin_register';
-  const isAdmin = mode === 'admin_login' || mode === 'admin_register';
+  const isRegister =
+    mode === 'customer_register' || mode === 'create_store' || mode === 'admin_register';
+  const isAdmin = mode === 'admin_login' || mode === 'create_store' || mode === 'admin_register';
 
   function updateField(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -106,6 +136,7 @@ export default function AuthPage({ onAuthSuccess }) {
         response = await api.auth.loginCustomer(form.email.trim(), form.password);
       } else if (mode === 'customer_register') {
         response = await api.auth.registerCustomer({
+          store_id: Number(form.store_id) || 1,
           name: form.name.trim(),
           email: form.email.trim(),
           phone: form.phone.trim(),
@@ -116,6 +147,15 @@ export default function AuthPage({ onAuthSuccess }) {
         });
       } else if (mode === 'admin_login') {
         response = await api.auth.loginAdmin(form.email.trim(), form.password);
+      } else if (mode === 'create_store') {
+        response = await api.auth.registerStore({
+          store_name: form.store_name.trim(),
+          name: form.name.trim(),
+          email: form.email.trim(),
+          phone: form.phone.trim() || '+91-0000000000',
+          password: form.password,
+          confirm_password: form.confirm_password,
+        });
       } else {
         response = await api.auth.registerAdmin({
           name: form.name.trim(),
@@ -152,11 +192,11 @@ export default function AuthPage({ onAuthSuccess }) {
                 </h1>
                 <span className="inline-flex items-center gap-1 rounded-full bg-myntra-blush px-2 py-0.5 text-[11px] font-semibold text-myntra-pink">
                   <Sparkles className="h-3 w-3" />
-                  Shopping Agent
+                  Multi-Store Platform
                 </span>
               </div>
               <p className="text-xs text-myntra-muted">
-                Secure Role-Based Access • Live PostgreSQL Inventory &amp; Email Automation
+                Tenant-Isolated Stores • Live PostgreSQL Inventory &amp; Email Automation
               </p>
             </div>
           </div>
@@ -170,7 +210,7 @@ export default function AuthPage({ onAuthSuccess }) {
       {/* Main Centered Auth Card */}
       <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-4 py-8 sm:px-6">
         <div className="grid w-full overflow-hidden rounded-3xl border border-myntra-border bg-white shadow-xl lg:grid-cols-12">
-          {/* Left Side: Four Separate Auth Options + Feature Summary */}
+          {/* Left Side: Five Separate Multi-Store Auth Options */}
           <div className="flex flex-col justify-between bg-myntra-ink p-6 text-white sm:p-8 lg:col-span-5">
             <div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-pink-200">
@@ -181,13 +221,12 @@ export default function AuthPage({ onAuthSuccess }) {
                 Welcome to Myntra AI Shopping Agent
               </h2>
               <p className="mt-2 text-xs leading-relaxed text-gray-300">
-                Select one of the four secure authentication options below. Customers are directed
-                to the AI Shopping Studio; verified Administrators are directed to the Operations
-                Dashboard.
+                Shop in your store, launch a brand-new isolated store, or join an existing store
+                team with an invitation code.
               </p>
 
-              {/* 4 Separate Auth Mode Cards */}
-              <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
+              {/* 5 Separate Auth Mode Cards */}
+              <div className="mt-6 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
                 {AUTH_MODES.map((opt) => {
                   const Icon = opt.icon;
                   const active = mode === opt.id;
@@ -196,7 +235,7 @@ export default function AuthPage({ onAuthSuccess }) {
                       key={opt.id}
                       type="button"
                       onClick={() => handleSwitchMode(opt.id)}
-                      className={`flex items-center justify-between rounded-xl border px-3.5 py-3 text-left transition ${
+                      className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
                         active
                           ? 'border-myntra-pink bg-myntra-pink text-white shadow-md'
                           : 'border-white/15 bg-white/5 text-gray-200 hover:border-white/40 hover:bg-white/10'
@@ -219,12 +258,12 @@ export default function AuthPage({ onAuthSuccess }) {
               </div>
             </div>
 
-            <div className="mt-8 rounded-xl border border-white/10 bg-white/5 p-3.5 text-[11px] text-gray-300">
-              <p className="font-bold text-white">Security Highlights</p>
+            <div className="mt-6 rounded-xl border border-white/10 bg-white/5 p-3.5 text-[11px] text-gray-300">
+              <p className="font-bold text-white">Multi-Store Isolation</p>
               <ul className="mt-1.5 space-y-1">
-                <li>• Passwords hashed with bcrypt &amp; tokens revoked on logout</li>
-                <li>• Every customer receives order &amp; return emails at their own inbox</li>
-                <li>• Admin registration requires a backend-verified invitation code</li>
+                <li>• Create a New Store generates a brand-new unique Store ID</li>
+                <li>• Invite codes only grant access to the specific store that issued them</li>
+                <li>• Products, orders, returns, chats &amp; metrics are strictly isolated</li>
               </ul>
             </div>
           </div>
@@ -233,7 +272,13 @@ export default function AuthPage({ onAuthSuccess }) {
           <div className="p-6 sm:p-8 lg:col-span-7">
             <div className="mb-5">
               <div className="inline-flex items-center gap-1.5 rounded-full bg-myntra-blush px-2.5 py-1 text-[11px] font-bold text-myntra-pink">
-                {isAdmin ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShoppingBag className="h-3.5 w-3.5" />}
+                {mode === 'create_store' ? (
+                  <Store className="h-3.5 w-3.5" />
+                ) : isAdmin ? (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <ShoppingBag className="h-3.5 w-3.5" />
+                )}
                 {activeMode.badge}
               </div>
               <h3 className="mt-2 text-xl font-extrabold text-myntra-ink">{activeMode.label}</h3>
@@ -248,10 +293,52 @@ export default function AuthPage({ onAuthSuccess }) {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-3.5">
+              {mode === 'create_store' && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-myntra-ink">
+                    Store Name
+                  </label>
+                  <div className="relative">
+                    <Building2 className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-myntra-pink" />
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={form.store_name}
+                      onChange={(e) => updateField('store_name', e.target.value)}
+                      placeholder="e.g. Urban Threads Bengaluru"
+                      className="w-full rounded-xl border border-myntra-pink/40 bg-myntra-blush/20 py-2.5 pl-9 pr-3 text-sm font-semibold text-myntra-ink focus:border-myntra-pink focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {mode === 'customer_register' && stores.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-myntra-ink">
+                    Select Store
+                  </label>
+                  <div className="relative">
+                    <Store className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-myntra-muted" />
+                    <select
+                      value={form.store_id}
+                      onChange={(e) => updateField('store_id', Number(e.target.value))}
+                      className="w-full rounded-xl border border-myntra-border bg-myntra-surface/40 py-2.5 pl-9 pr-3 text-sm font-semibold text-myntra-ink focus:border-myntra-pink focus:bg-white focus:outline-none"
+                    >
+                      {stores.map((s) => (
+                        <option key={s.store_id} value={s.store_id}>
+                          {s.store_name} (Store #{s.store_id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
               {isRegister && (
                 <div>
                   <label className="mb-1 block text-xs font-bold text-myntra-ink">
-                    Full Name
+                    {mode === 'create_store' ? "Store Owner's Name" : 'Full Name'}
                   </label>
                   <div className="relative">
                     <User className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-myntra-muted" />
@@ -261,7 +348,13 @@ export default function AuthPage({ onAuthSuccess }) {
                       minLength={2}
                       value={form.name}
                       onChange={(e) => updateField('name', e.target.value)}
-                      placeholder={isAdmin ? 'e.g. Store Operations Lead' : 'e.g. Priya Sharma'}
+                      placeholder={
+                        mode === 'create_store'
+                          ? 'e.g. Ananya Rao'
+                          : isAdmin
+                          ? 'e.g. Store Operations Lead'
+                          : 'e.g. Priya Sharma'
+                      }
                       className="w-full rounded-xl border border-myntra-border bg-myntra-surface/40 py-2.5 pl-9 pr-3 text-sm text-myntra-ink focus:border-myntra-pink focus:bg-white focus:outline-none"
                     />
                   </div>
@@ -270,7 +363,7 @@ export default function AuthPage({ onAuthSuccess }) {
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-myntra-ink">
-                  Email Address
+                  {isAdmin ? 'Admin Email Address' : 'Email Address'}
                 </label>
                 <div className="relative">
                   <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-myntra-muted" />
@@ -285,17 +378,17 @@ export default function AuthPage({ onAuthSuccess }) {
                 </div>
               </div>
 
-              {isRegister && (
+              {(mode === 'customer_register' || mode === 'admin_register' || mode === 'create_store') && (
                 <div>
                   <label className="mb-1 block text-xs font-bold text-myntra-ink">
-                    Phone Number
+                    Phone Number {mode === 'create_store' && <span className="font-normal text-myntra-muted">(optional)</span>}
                   </label>
                   <div className="relative">
                     <Phone className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-myntra-muted" />
                     <input
                       type="tel"
-                      required
-                      minLength={7}
+                      required={mode !== 'create_store'}
+                      minLength={mode === 'create_store' ? undefined : 7}
                       value={form.phone}
                       onChange={(e) => updateField('phone', e.target.value)}
                       placeholder="+91-9876543210"
@@ -384,7 +477,7 @@ export default function AuthPage({ onAuthSuccess }) {
               {mode === 'admin_register' && (
                 <div>
                   <label className="mb-1 block text-xs font-bold text-myntra-ink">
-                    Admin Invitation Code
+                    Store Invitation Code
                   </label>
                   <div className="relative">
                     <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-myntra-pink" />
@@ -393,12 +486,13 @@ export default function AuthPage({ onAuthSuccess }) {
                       required
                       value={form.invitation_code}
                       onChange={(e) => updateField('invitation_code', e.target.value)}
-                      placeholder="Enter backend-issued code (e.g. MYN-ADM-...)"
+                      placeholder="Enter invitation code from an existing store admin"
                       className="w-full rounded-xl border border-myntra-pink/40 bg-myntra-blush/30 py-2.5 pl-9 pr-3 font-mono text-sm text-myntra-ink focus:border-myntra-pink focus:bg-white focus:outline-none"
                     />
                   </div>
                   <p className="mt-1 text-[11px] text-myntra-muted">
-                    Validated strictly on the backend against hashed PostgreSQL invite records.
+                    Joins ONLY the specific store that issued this invitation code. Want your own
+                    brand-new store? Choose <strong>Create a New Store</strong> instead.
                   </p>
                 </div>
               )}
@@ -420,7 +514,9 @@ export default function AuthPage({ onAuthSuccess }) {
                   ? 'Create Customer Account'
                   : mode === 'admin_login'
                   ? 'Login to Admin Dashboard'
-                  : 'Register Administrator Account'}
+                  : mode === 'create_store'
+                  ? 'Create New Store & Launch Dashboard'
+                  : 'Join Existing Store as Admin'}
               </button>
             </form>
           </div>

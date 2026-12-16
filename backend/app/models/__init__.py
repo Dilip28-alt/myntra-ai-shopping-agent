@@ -26,6 +26,15 @@ from backend.app.models.order import (
 )
 from backend.app.models.pending_checkout import VALID_CHECKOUT_STATUSES, PendingCheckout
 from backend.app.models.product import VALID_CATEGORIES, Product, ProductVariant
+from backend.app.models.store import (
+    VALID_REMINDER_STATUSES,
+    VALID_REPORT_TRIGGERS,
+    VALID_SUBSCRIPTION_STATUSES,
+    AbandonedCartReminder,
+    BackInStockSubscription,
+    Store,
+    WeeklyStoreReport,
+)
 from backend.app.models.support import (
     VALID_CHAT_SESSION_STATUSES,
     VALID_ESCALATION_REASONS,
@@ -41,6 +50,10 @@ from backend.app.models.support import (
 )
 
 __all__ = [
+    "Store",
+    "BackInStockSubscription",
+    "AbandonedCartReminder",
+    "WeeklyStoreReport",
     "Product",
     "ProductVariant",
     "Customer",

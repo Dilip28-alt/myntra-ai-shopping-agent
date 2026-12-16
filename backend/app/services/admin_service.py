@@ -214,6 +214,11 @@ class UpdateSupportTicketRequest(BaseModel):
 _ORDER_MENTION_RE = re.compile(r"(?:order\s*#?|#)(\d+)\b", re.IGNORECASE)
 
 
+def _customer_store_id(db: Session, customer_id: int) -> int:
+    cust = db.get(Customer, customer_id)
+    return int(cust.store_id) if cust is not None else 1
+
+
 def ensure_chat_session(
     db: Session,
     *,
@@ -235,6 +240,7 @@ def ensure_chat_session(
 
     chat_session = ChatSession(
         session_id=sid,
+        store_id=_customer_store_id(db, customer_id),
         customer_id=customer_id,
         status=status,
     )
@@ -257,6 +263,7 @@ def append_chat_message(
     """Persist a single CUSTOMER, AI, or HUMAN_AGENT message into PostgreSQL."""
     chat_session = ensure_chat_session(db, customer_id=customer_id, session_id=session_id)
     msg = ChatMessage(
+        store_id=chat_session.store_id,
         session_id=chat_session.session_id,
         customer_id=customer_id,
         ticket_id=ticket_id,
@@ -381,6 +388,7 @@ def log_tool_execution(
     input_str = mask_pii(json.dumps(tool_input or {}, default=str, ensure_ascii=False))[:2000]
     output_str = mask_pii(json.dumps(tool_output or {}, default=str, ensure_ascii=False))[:4000]
     row = ToolExecutionLog(
+        store_id=_customer_store_id(db, customer_id),
         customer_id=customer_id,
         session_id=session_id,
         tool_name=tool_name[:80],
@@ -408,6 +416,7 @@ def log_ai_usage(
     t_tok = p_tok + c_tok
     cost = calculate_ai_cost_usd(model_name, p_tok, c_tok)
     row = AIUsageLog(
+        store_id=_customer_store_id(db, customer_id),
         customer_id=customer_id,
         session_id=session_id,
         model_name=(model_name or "gemini-3.5-flash-lite")[:80],
@@ -432,6 +441,7 @@ def log_chat_turn(
 ) -> None:
     """Persist a PII-masked AI chat turn in PostgreSQL for Admin Chat Monitoring & Analytics."""
     entry = ChatLog(
+        store_id=_customer_store_id(db, customer_id),
         customer_id=customer_id,
         session_id=session_id,
         user_message=mask_pii(user_message),
@@ -533,6 +543,7 @@ def create_support_ticket_service(
     )
 
     ticket = SupportTicket(
+        store_id=customer.store_id,
         customer_id=customer_id,
         order_id=order_id,
         session_id=resolved_session_id,
@@ -607,7 +618,13 @@ def _serialize_admin_order(o: Order) -> AdminOrderOut:
     )
 
 
-def list_admin_orders(db: Session, *, status: str | None = None, limit: int = 100) -> list[AdminOrderOut]:
+def list_admin_orders(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    status: str | None = None,
+    limit: int = 100,
+) -> list[AdminOrderOut]:
     stmt = (
         select(Order)
         .options(
@@ -617,6 +634,8 @@ def list_admin_orders(db: Session, *, status: str | None = None, limit: int = 10
         .order_by(Order.created_at.desc(), Order.order_id.desc())
         .limit(limit)
     )
+    if store_id is not None:
+        stmt = stmt.where(Order.store_id == store_id)
     if status:
         stmt = stmt.where(Order.status == status.strip().upper())
 
@@ -624,7 +643,13 @@ def list_admin_orders(db: Session, *, status: str | None = None, limit: int = 10
     return [_serialize_admin_order(o) for o in orders]
 
 
-def admin_update_order_status(db: Session, *, order_id: int, new_status: str) -> AdminOrderOut:
+def admin_update_order_status(
+    db: Session,
+    *,
+    order_id: int,
+    new_status: str,
+    store_id: int | None = None,
+) -> AdminOrderOut:
     """
     Update an order's lifecycle status and trigger shipping/delivery emails ONLY
     when the order genuinely transitions INTO `SHIPPED` or `DELIVERED`.
@@ -633,7 +658,7 @@ def admin_update_order_status(db: Session, *, order_id: int, new_status: str) ->
     if norm not in VALID_ORDER_STATUSES:
         raise ValidationError(f"Invalid order status '{new_status}'. Allowed: {', '.join(VALID_ORDER_STATUSES)}")
 
-    order = db.scalar(
+    stmt = (
         select(Order)
         .options(
             selectinload(Order.customer),
@@ -641,6 +666,9 @@ def admin_update_order_status(db: Session, *, order_id: int, new_status: str) ->
         )
         .where(Order.order_id == order_id)
     )
+    if store_id is not None:
+        stmt = stmt.where(Order.store_id == store_id)
+    order = db.scalar(stmt)
     if order is None:
         raise NotFoundError(f"Order #{order_id} was not found.")
 
@@ -680,13 +708,21 @@ def admin_update_order_status(db: Session, *, order_id: int, new_status: str) ->
     return _serialize_admin_order(order)
 
 
-def list_admin_returns(db: Session, *, status: str | None = None, limit: int = 100) -> list[AdminReturnOut]:
+def list_admin_returns(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    status: str | None = None,
+    limit: int = 100,
+) -> list[AdminReturnOut]:
     stmt = (
         select(ReturnRequest)
         .options(selectinload(ReturnRequest.order).selectinload(Order.customer))
         .order_by(ReturnRequest.created_at.desc(), ReturnRequest.return_id.desc())
         .limit(limit)
     )
+    if store_id is not None:
+        stmt = stmt.where(ReturnRequest.store_id == store_id)
     if status:
         stmt = stmt.where(ReturnRequest.status == status.strip().upper())
 
@@ -711,16 +747,25 @@ def list_admin_returns(db: Session, *, status: str | None = None, limit: int = 1
     return results
 
 
-def admin_update_return_status(db: Session, *, return_id: int, new_status: str) -> AdminReturnOut:
+def admin_update_return_status(
+    db: Session,
+    *,
+    return_id: int,
+    new_status: str,
+    store_id: int | None = None,
+) -> AdminReturnOut:
     norm = new_status.strip().upper()
     if norm not in VALID_RETURN_STATUSES:
         raise ValidationError(f"Invalid return status '{new_status}'. Allowed: {', '.join(VALID_RETURN_STATUSES)}")
 
-    ret = db.scalar(
+    stmt = (
         select(ReturnRequest)
         .options(selectinload(ReturnRequest.order).selectinload(Order.customer))
         .where(ReturnRequest.return_id == return_id)
     )
+    if store_id is not None:
+        stmt = stmt.where(ReturnRequest.store_id == store_id)
+    ret = db.scalar(stmt)
     if ret is None:
         raise NotFoundError(f"Return #{return_id} was not found.")
 
@@ -746,13 +791,21 @@ def admin_update_return_status(db: Session, *, return_id: int, new_status: str) 
     )
 
 
-def list_admin_chat_logs(db: Session, *, limit: int = 50) -> list[ChatLogOut]:
-    rows = db.execute(
+def list_admin_chat_logs(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    limit: int = 50,
+) -> list[ChatLogOut]:
+    stmt = (
         select(ChatLog, Customer.name)
         .join(Customer, ChatLog.customer_id == Customer.customer_id)
         .order_by(ChatLog.created_at.desc(), ChatLog.log_id.desc())
         .limit(limit)
-    ).all()
+    )
+    if store_id is not None:
+        stmt = stmt.where(ChatLog.store_id == store_id)
+    rows = db.execute(stmt).all()
 
     return [
         ChatLogOut(
@@ -770,12 +823,19 @@ def list_admin_chat_logs(db: Session, *, limit: int = 50) -> list[ChatLogOut]:
     ]
 
 
-def list_admin_support_tickets(db: Session, *, status: str | None = None) -> list[SupportTicketOut]:
+def list_admin_support_tickets(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    status: str | None = None,
+) -> list[SupportTicketOut]:
     stmt = (
         select(SupportTicket, Customer.name, Customer.email)
         .join(Customer, SupportTicket.customer_id == Customer.customer_id)
         .order_by(SupportTicket.created_at.desc(), SupportTicket.ticket_id.desc())
     )
+    if store_id is not None:
+        stmt = stmt.where(SupportTicket.store_id == store_id)
     if status:
         stmt = stmt.where(SupportTicket.status == status.strip().upper())
 
@@ -786,10 +846,15 @@ def list_admin_support_tickets(db: Session, *, status: str | None = None) -> lis
     ]
 
 
-def get_admin_support_ticket_detail(db: Session, *, ticket_id: int) -> SupportTicketDetailOut:
+def get_admin_support_ticket_detail(
+    db: Session,
+    *,
+    ticket_id: int,
+    store_id: int | None = None,
+) -> SupportTicketDetailOut:
     """Return a support ticket with its short conversation summary and full chat history."""
     ticket = db.get(SupportTicket, ticket_id)
-    if ticket is None:
+    if ticket is None or (store_id is not None and ticket.store_id != store_id):
         raise NotFoundError(f"Support ticket #{ticket_id} was not found.")
 
     cust = db.get(Customer, ticket.customer_id)
@@ -842,7 +907,7 @@ def admin_reply_to_support_ticket(
         raise ValidationError("Reply message cannot be empty.")
 
     ticket = db.get(SupportTicket, ticket_id)
-    if ticket is None:
+    if ticket is None or ticket.store_id != admin_user.store_id:
         raise NotFoundError(f"Support ticket #{ticket_id} was not found.")
 
     chat_session = ensure_chat_session(
@@ -957,12 +1022,13 @@ def admin_update_support_ticket(
     db: Session,
     *,
     ticket_id: int,
+    store_id: int | None = None,
     status: str | None = None,
     assigned_agent: str | None = None,
     resolution_notes: str | None = None,
 ) -> SupportTicketOut:
     ticket = db.get(SupportTicket, ticket_id)
-    if ticket is None:
+    if ticket is None or (store_id is not None and ticket.store_id != store_id):
         raise NotFoundError(f"Support ticket #{ticket_id} was not found.")
 
     if status is not None:
@@ -994,54 +1060,64 @@ def admin_update_support_ticket(
     )
 
 
-def get_admin_analytics(db: Session) -> AdminAnalyticsOut:
-    """Compute live operational & AI analytics across PostgreSQL."""
-    total_orders = db.scalar(select(func.count(Order.order_id))) or 0
+def get_admin_analytics(db: Session, *, store_id: int | None = None) -> AdminAnalyticsOut:
+    """Compute live operational & AI analytics strictly scoped to `store_id`."""
+    def _opt(stmt, model):
+        return stmt.where(model.store_id == store_id) if store_id is not None else stmt
+
+    total_orders = db.scalar(_opt(select(func.count(Order.order_id)), Order)) or 0
     total_revenue = db.scalar(
-        select(func.coalesce(func.sum(Order.total), 0)).where(Order.status != "CANCELLED")
+        _opt(select(func.coalesce(func.sum(Order.total), 0)).where(Order.status != "CANCELLED"), Order)
     ) or Decimal("0.00")
 
     status_rows = db.execute(
-        select(Order.status, func.count(Order.order_id)).group_by(Order.status)
+        _opt(select(Order.status, func.count(Order.order_id)), Order).group_by(Order.status)
     ).all()
     orders_by_status = {status: count for status, count in status_rows}
 
-    total_returns = db.scalar(select(func.count(ReturnRequest.return_id))) or 0
+    total_returns = db.scalar(_opt(select(func.count(ReturnRequest.return_id)), ReturnRequest)) or 0
     open_returns = (
         db.scalar(
-            select(func.count(ReturnRequest.return_id)).where(
-                ReturnRequest.status.in_(("REQUESTED", "APPROVED", "PICKED_UP"))
+            _opt(
+                select(func.count(ReturnRequest.return_id)).where(
+                    ReturnRequest.status.in_(("REQUESTED", "APPROVED", "PICKED_UP"))
+                ),
+                ReturnRequest,
             )
         )
         or 0
     )
 
-    total_chat_turns = db.scalar(select(func.count(ChatLog.log_id))) or 0
+    total_chat_turns = db.scalar(_opt(select(func.count(ChatLog.log_id)), ChatLog)) or 0
     escalated_chats = (
-        db.scalar(select(func.count(ChatLog.log_id)).where(ChatLog.escalated_to_human.is_(True))) or 0
+        db.scalar(_opt(select(func.count(ChatLog.log_id)).where(ChatLog.escalated_to_human.is_(True)), ChatLog))
+        or 0
     )
     open_tickets = (
         db.scalar(
-            select(func.count(SupportTicket.ticket_id)).where(
-                SupportTicket.status.in_(("OPEN", "IN_PROGRESS"))
+            _opt(
+                select(func.count(SupportTicket.ticket_id)).where(
+                    SupportTicket.status.in_(("OPEN", "IN_PROGRESS"))
+                ),
+                SupportTicket,
             )
         )
         or 0
     )
-    total_emails = db.scalar(select(func.count(EmailNotification.notification_id))) or 0
-    total_tool_calls = db.scalar(select(func.count(ToolExecutionLog.exec_id))) or 0
-    total_ai_tokens = db.scalar(select(func.coalesce(func.sum(AIUsageLog.total_tokens), 0))) or 0
+    total_emails = db.scalar(_opt(select(func.count(EmailNotification.notification_id)), EmailNotification)) or 0
+    total_tool_calls = db.scalar(_opt(select(func.count(ToolExecutionLog.exec_id)), ToolExecutionLog)) or 0
+    total_ai_tokens = db.scalar(_opt(select(func.coalesce(func.sum(AIUsageLog.total_tokens), 0)), AIUsageLog)) or 0
     total_ai_cost_usd = db.scalar(
-        select(func.coalesce(func.sum(AIUsageLog.estimated_cost_usd), 0))
+        _opt(select(func.coalesce(func.sum(AIUsageLog.estimated_cost_usd), 0)), AIUsageLog)
     ) or Decimal("0.00000000")
 
     tool_counter: Counter[str] = Counter()
-    for tool_csv in db.scalars(select(ChatLog.tools_called)).all():
+    for tool_csv in db.scalars(_opt(select(ChatLog.tools_called), ChatLog)).all():
         for name in (tool_csv or "").split(","):
             if name.strip():
                 tool_counter[name.strip()] += 1
     if not tool_counter:
-        for t_name in db.scalars(select(ToolExecutionLog.tool_name)).all():
+        for t_name in db.scalars(_opt(select(ToolExecutionLog.tool_name), ToolExecutionLog)).all():
             if t_name:
                 tool_counter[t_name] += 1
 
@@ -1067,6 +1143,7 @@ def get_admin_analytics(db: Session) -> AdminAnalyticsOut:
 def list_admin_tool_logs(
     db: Session,
     *,
+    store_id: int | None = None,
     tool_name: str | None = None,
     limit: int = 100,
 ) -> list[ToolExecutionLogOut]:
@@ -1077,6 +1154,8 @@ def list_admin_tool_logs(
         .order_by(ToolExecutionLog.executed_at.desc(), ToolExecutionLog.exec_id.desc())
         .limit(limit)
     )
+    if store_id is not None:
+        stmt = stmt.where(ToolExecutionLog.store_id == store_id)
     if tool_name and tool_name.strip():
         stmt = stmt.where(ToolExecutionLog.tool_name == tool_name.strip())
 
@@ -1098,15 +1177,19 @@ def list_admin_tool_logs(
     ]
 
 
-def get_admin_daily_analytics(db: Session, *, days: int = 14) -> DailyAnalyticsReportOut:
+def get_admin_daily_analytics(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    days: int = 14,
+) -> DailyAnalyticsReportOut:
     """
-    Compute real per-day operational & AI cost metrics over the last `days` calendar days (UTC):
-    - Chats/day (`chat_logs`)
-    - Total orders/day (`orders`) & AI-chat orders/day (`tool_execution_logs` / `chat_logs` place_order)
-    - Returns/day (`returns`)
-    - Human support handoffs/day (`support_tickets`)
-    - Actual Gemini tokens & USD AI cost/day (`ai_usage_logs`)
+    Compute real per-day operational & AI cost metrics over the last `days` calendar days (UTC)
+    strictly scoped to `store_id`.
     """
+    def _opt(stmt, model):
+        return stmt.where(model.store_id == store_id) if store_id is not None else stmt
+
     clamped_days = max(1, min(int(days), 90))
     now_utc = datetime.now(timezone.utc)
     start_dt = (now_utc - timedelta(days=clamped_days - 1)).replace(
@@ -1138,32 +1221,39 @@ def get_admin_daily_analytics(db: Session, *, days: int = 14) -> DailyAnalyticsR
         key = dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
         return key if key in day_map else None
 
-    for dt in db.scalars(select(ChatLog.created_at).where(ChatLog.created_at >= start_dt)).all():
+    for dt in db.scalars(_opt(select(ChatLog.created_at).where(ChatLog.created_at >= start_dt), ChatLog)).all():
         k = _day_key(dt)
         if k:
             day_map[k]["chats_count"] += 1
 
-    for dt in db.scalars(select(Order.created_at).where(Order.created_at >= start_dt)).all():
+    for dt in db.scalars(_opt(select(Order.created_at).where(Order.created_at >= start_dt), Order)).all():
         k = _day_key(dt)
         if k:
             day_map[k]["orders_count"] += 1
 
-    for dt in db.scalars(select(ReturnRequest.created_at).where(ReturnRequest.created_at >= start_dt)).all():
+    for dt in db.scalars(
+        _opt(select(ReturnRequest.created_at).where(ReturnRequest.created_at >= start_dt), ReturnRequest)
+    ).all():
         k = _day_key(dt)
         if k:
             day_map[k]["returns_count"] += 1
 
-    for dt in db.scalars(select(SupportTicket.created_at).where(SupportTicket.created_at >= start_dt)).all():
+    for dt in db.scalars(
+        _opt(select(SupportTicket.created_at).where(SupportTicket.created_at >= start_dt), SupportTicket)
+    ).all():
         k = _day_key(dt)
         if k:
             day_map[k]["handoffs_count"] += 1
 
     tool_rows = db.execute(
-        select(
-            ToolExecutionLog.executed_at,
-            ToolExecutionLog.tool_name,
-            ToolExecutionLog.execution_status,
-        ).where(ToolExecutionLog.executed_at >= start_dt)
+        _opt(
+            select(
+                ToolExecutionLog.executed_at,
+                ToolExecutionLog.tool_name,
+                ToolExecutionLog.execution_status,
+            ).where(ToolExecutionLog.executed_at >= start_dt),
+            ToolExecutionLog,
+        )
     ).all()
     for dt, t_name, t_status in tool_rows:
         k = _day_key(dt)
@@ -1175,13 +1265,16 @@ def get_admin_daily_analytics(db: Session, *, days: int = 14) -> DailyAnalyticsR
     total_tokens_sum = 0
     total_cost_sum = Decimal("0.00000000")
     usage_rows = db.execute(
-        select(
-            AIUsageLog.created_at,
-            AIUsageLog.prompt_tokens,
-            AIUsageLog.completion_tokens,
-            AIUsageLog.total_tokens,
-            AIUsageLog.estimated_cost_usd,
-        ).where(AIUsageLog.created_at >= start_dt)
+        _opt(
+            select(
+                AIUsageLog.created_at,
+                AIUsageLog.prompt_tokens,
+                AIUsageLog.completion_tokens,
+                AIUsageLog.total_tokens,
+                AIUsageLog.estimated_cost_usd,
+            ).where(AIUsageLog.created_at >= start_dt),
+            AIUsageLog,
+        )
     ).all()
     for dt, p_tok, c_tok, t_tok, cost in usage_rows:
         k = _day_key(dt)
@@ -1206,10 +1299,18 @@ def get_admin_daily_analytics(db: Session, *, days: int = 14) -> DailyAnalyticsR
     )
 
 
-def list_all_notifications_admin(db: Session, *, limit: int = 50) -> list[EmailNotificationOut]:
-    rows = db.scalars(
+def list_all_notifications_admin(
+    db: Session,
+    *,
+    store_id: int | None = None,
+    limit: int = 50,
+) -> list[EmailNotificationOut]:
+    stmt = (
         select(EmailNotification)
         .order_by(EmailNotification.created_at.desc(), EmailNotification.notification_id.desc())
         .limit(limit)
-    ).all()
+    )
+    if store_id is not None:
+        stmt = stmt.where(EmailNotification.store_id == store_id)
+    rows = db.scalars(stmt).all()
     return [EmailNotificationOut.model_validate(r) for r in rows]

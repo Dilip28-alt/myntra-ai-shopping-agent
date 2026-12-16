@@ -69,8 +69,9 @@ export function formatINR(amount) {
 }
 
 export const api = {
-  // Phase 2: 4-Option Authentication & Secure Logout
+  // Phase 2 & 8: Multi-Store Authentication & Secure Logout
   auth: {
+    listStores: () => request('/api/stores'),
     registerCustomer: (payload) =>
       request('/api/auth/customer/register', {
         method: 'POST',
@@ -80,6 +81,11 @@ export const api = {
       request('/api/auth/customer/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
+      }),
+    registerStore: (payload) =>
+      request('/api/auth/store/register', {
+        method: 'POST',
+        body: JSON.stringify(payload),
       }),
     registerAdmin: (payload) =>
       request('/api/auth/admin/register', {
@@ -201,5 +207,32 @@ export const api = {
       }),
     revokeInvitation: (inviteId) =>
       request(`/api/admin/invitations/${inviteId}/revoke`, { method: 'POST' }),
+    // Bonus Task 4: Store Inventory & Back-in-Stock Alerts
+    getProducts: () => request('/api/admin/products'),
+    createProduct: (payload) =>
+      request('/api/admin/products', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateVariantStock: (productId, variantId, stock) =>
+      request(`/api/admin/products/${productId}/variants/${variantId}/stock`, {
+        method: 'PATCH',
+        body: JSON.stringify({ stock }),
+      }),
+    getStockAlerts: () => request('/api/admin/stock-alerts'),
+    // Bonus Task 5: Abandoned Cart Reminders
+    runAbandonedCarts: (delayMinutes = null) =>
+      request(
+        `/api/admin/abandoned-carts/run${
+          delayMinutes !== null ? `?delay_minutes=${encodeURIComponent(delayMinutes)}` : ''
+        }`,
+        { method: 'POST' }
+      ),
+    // Bonus Task 6: Weekly Store Report
+    getWeeklyReportPreview: (days = 7) =>
+      request(`/api/admin/weekly-report/preview?days=${days}`),
+    sendWeeklyReportNow: (days = 7) =>
+      request(`/api/admin/weekly-report/send-now?days=${days}`, { method: 'POST' }),
+    getWeeklyReportHistory: () => request('/api/admin/weekly-report/history'),
   },
 };

@@ -459,7 +459,7 @@ export default function App() {
 
       {/* Role-Based Routing: ADMIN -> Admin Dashboard, CUSTOMER -> Shopping Assistant */}
       {user.role === 'ADMIN' ? (
-        <AdminDashboard onError={setError} />
+        <AdminDashboard user={user} onError={setError} />
       ) : (
         <main className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-4 p-4 sm:px-6 lg:grid-cols-12">
           {/* Left/Center: AI Chat Studio */}

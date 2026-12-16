@@ -47,6 +47,7 @@ def search_products_service(
     max_price: Decimal | float | None = None,
     brand: str | None = None,
     keyword: str | None = None,
+    store_id: int | None = None,
     limit: int = 20,
 ) -> ProductSearchResponse:
     """Search PostgreSQL catalog and return only real products with live stock."""
@@ -62,6 +63,7 @@ def search_products_service(
         max_price=max_price,
         brand=brand,
         keyword=keyword,
+        store_id=store_id,
         limit=limit,
     )
 
@@ -93,12 +95,12 @@ def search_products_service(
     )
 
 
-def get_product_service(db: Session, product_id: int) -> ProductDetailOut:
+def get_product_service(db: Session, product_id: int, *, store_id: int | None = None) -> ProductDetailOut:
     """Return full product details and per-size stock from PostgreSQL."""
     if product_id <= 0:
         raise ValidationError("product_id must be a positive integer.")
 
-    product = get_product_by_id(db, product_id)
+    product = get_product_by_id(db, product_id, store_id=store_id)
     if product is None:
         raise NotFoundError(f"Product with ID {product_id} was not found.")
 

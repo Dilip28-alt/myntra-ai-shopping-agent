@@ -2,8 +2,11 @@ import React, { useEffect, useState } from 'react';
 import {
   Ban,
   BarChart3,
+  Bell,
+  Boxes,
   CheckCircle2,
   Copy,
+  FileBarChart2,
   Headphones,
   KeyRound,
   Mail,
@@ -12,7 +15,9 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Send,
   Shield,
+  Store,
   Wrench,
 } from 'lucide-react';
 import { api, formatINR } from '../api/client';
@@ -21,8 +26,8 @@ const ORDER_STATUSES = ['PLACED', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLE
 const RETURN_STATUSES = ['REQUESTED', 'APPROVED', 'PICKED_UP', 'REFUNDED', 'REJECTED'];
 const TICKET_STATUSES = ['OPEN', 'IN_PROGRESS', 'RESOLVED'];
 
-export default function AdminDashboard({ onError }) {
-  const [section, setSection] = useState('orders'); // orders | returns | chats | support | emails | invites
+export default function AdminDashboard({ user, onError }) {
+  const [section, setSection] = useState('orders'); // orders | returns | inventory | weekly_report | chats | tools | analytics | support | emails | invites
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -42,6 +47,29 @@ export default function AdminDashboard({ onError }) {
   const [newInviteUses, setNewInviteUses] = useState(1);
   const [freshInviteCode, setFreshInviteCode] = useState(null);
 
+  // Bonus Task 4: Inventory & Back-in-Stock Alerts
+  const [products, setProducts] = useState([]);
+  const [stockAlerts, setStockAlerts] = useState([]);
+  const [stockDrafts, setStockDrafts] = useState({});
+  const [savingVariantId, setSavingVariantId] = useState(null);
+  const [newProductForm, setNewProductForm] = useState({
+    name: '',
+    brand: '',
+    category: 'T-Shirts',
+    colour: 'Black',
+    price: '799',
+    size: 'M',
+    stock: '10',
+  });
+  const [creatingProduct, setCreatingProduct] = useState(false);
+
+  // Bonus Task 5 & 6: Weekly Store Report & Abandoned Carts
+  const [weeklyPreview, setWeeklyPreview] = useState(null);
+  const [weeklyHistory, setWeeklyHistory] = useState([]);
+  const [sendingWeekly, setSendingWeekly] = useState(false);
+  const [weeklyFeedback, setWeeklyFeedback] = useState(null);
+  const [runningAbandoned, setRunningAbandoned] = useState(false);
+
   const [ticketEdits, setTicketEdits] = useState({});
   const [expandedTicketId, setExpandedTicketId] = useState(null);
   const [ticketDetails, setTicketDetails] = useState({});
@@ -51,7 +79,22 @@ export default function AdminDashboard({ onError }) {
   async function loadDashboard() {
     setLoading(true);
     try {
-      const [ana, daily, tlogs, ord, ret, cht, tkt, eml, inv, convs] = await Promise.all([
+      const [
+        ana,
+        daily,
+        tlogs,
+        ord,
+        ret,
+        cht,
+        tkt,
+        eml,
+        inv,
+        convs,
+        prods,
+        alerts,
+        wPreview,
+        wHistory,
+      ] = await Promise.all([
         api.admin.getAnalytics(),
         api.admin.getDailyAnalytics(14).catch(() => null),
         api.admin.getToolLogs().catch(() => []),
@@ -62,6 +105,10 @@ export default function AdminDashboard({ onError }) {
         api.admin.getNotifications(),
         api.admin.getInvitations(),
         api.admin.getReturnConversations().catch(() => []),
+        api.admin.getProducts().catch(() => []),
+        api.admin.getStockAlerts().catch(() => []),
+        api.admin.getWeeklyReportPreview(7).catch(() => null),
+        api.admin.getWeeklyReportHistory().catch(() => []),
       ]);
       setAnalytics(ana);
       setDailyAnalytics(daily);
@@ -73,6 +120,10 @@ export default function AdminDashboard({ onError }) {
       setEmails(eml);
       setInvitations(inv);
       setReturnConvs(convs);
+      setProducts(prods);
+      setStockAlerts(alerts);
+      setWeeklyPreview(wPreview);
+      setWeeklyHistory(wHistory);
     } catch (err) {
       onError?.(`Admin load failed: ${err.message}`);
     } finally {
@@ -217,25 +268,146 @@ export default function AdminDashboard({ onError }) {
     }
   }
 
+  async function handleUpdateVariantStock(productId, variantId, currentStock) {
+    const rawVal = stockDrafts[variantId] ?? String(currentStock);
+    const parsed = Number(rawVal);
+    if (Number.isNaN(parsed) || parsed < 0) {
+      onError?.('Stock must be a non-negative integer.');
+      return;
+    }
+    setSavingVariantId(variantId);
+    try {
+      const res = await api.admin.updateVariantStock(productId, variantId, parsed);
+      const alertMsg =
+        res.notifications_triggered > 0
+          ? ` Triggered ${res.notifications_sent}/${res.notifications_triggered} back-in-stock email(s)!`
+          : '';
+      showToast(
+        `Stock updated (${res.previous_stock} → ${res.new_stock}) for Size ${res.size}.${alertMsg}`
+      );
+      await loadDashboard();
+    } catch (err) {
+      onError?.(err.message);
+    } finally {
+      setSavingVariantId(null);
+    }
+  }
+
+  async function handleCreateProduct(e) {
+    e.preventDefault();
+    setCreatingProduct(true);
+    try {
+      await api.admin.createProduct({
+        name: newProductForm.name.trim(),
+        brand: newProductForm.brand.trim(),
+        category: newProductForm.category.trim(),
+        colour: newProductForm.colour.trim(),
+        price: Number(newProductForm.price),
+        description: `${newProductForm.brand.trim()} ${newProductForm.name.trim()}`,
+        variants: [
+          {
+            size: newProductForm.size.trim(),
+            stock: Number(newProductForm.stock),
+          },
+        ],
+      });
+      setNewProductForm({
+        name: '',
+        brand: '',
+        category: 'T-Shirts',
+        colour: 'Black',
+        price: '799',
+        size: 'M',
+        stock: '10',
+      });
+      showToast('New product added to your store catalog!');
+      await loadDashboard();
+    } catch (err) {
+      onError?.(err.message);
+    } finally {
+      setCreatingProduct(false);
+    }
+  }
+
+  async function handleSendWeeklyReportNow() {
+    setSendingWeekly(true);
+    setWeeklyFeedback(null);
+    try {
+      const report = await api.admin.sendWeeklyReportNow(7);
+      if (report.delivery_status === 'SENT' || report.delivery_status === 'LOGGED') {
+        setWeeklyFeedback({
+          ok: true,
+          message: `Weekly report #${report.report_id} (${report.period_key}) delivered (${report.delivery_status}) to ${report.recipient_email}!`,
+        });
+        showToast(`Weekly store report sent to ${report.recipient_email}!`);
+      } else {
+        setWeeklyFeedback({
+          ok: false,
+          message: `Weekly report generated (#${report.report_id}), but email failed: ${report.error_message || report.delivery_status}`,
+        });
+      }
+      await loadDashboard();
+    } catch (err) {
+      setWeeklyFeedback({
+        ok: false,
+        message: `Failed to send weekly report: ${err.message}`,
+      });
+    } finally {
+      setSendingWeekly(false);
+    }
+  }
+
+  async function handleRunAbandonedCarts() {
+    setRunningAbandoned(true);
+    try {
+      const res = await api.admin.runAbandonedCarts();
+      showToast(
+        `Abandoned cart scan (${res.delay_minutes}m): checked ${res.carts_checked}, sent ${res.reminders_sent} reminder(s).`
+      );
+      await loadDashboard();
+    } catch (err) {
+      onError?.(err.message);
+    } finally {
+      setRunningAbandoned(false);
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-7xl space-y-5 p-4 sm:px-6">
       {/* Header Bar */}
       <div className="flex flex-col justify-between gap-3 rounded-2xl border border-myntra-border bg-white p-4 shadow-sm sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-myntra-ink text-white">
-            <Shield className="h-5 w-5" />
+            <Store className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-base font-extrabold text-myntra-ink">
-              Admin Operations &amp; AI Monitoring Dashboard
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-extrabold text-myntra-ink">
+                {user?.store_name || 'Admin Operations & AI Monitoring Dashboard'}
+              </h2>
+              {user?.store_id && (
+                <span className="rounded-full bg-myntra-blush px-2.5 py-0.5 text-[11px] font-extrabold text-myntra-pink">
+                  Store #{user.store_id}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-myntra-muted">
-              Manage Orders, Returns, Automated Emails, AI Chats &amp; Human Support Handoffs
+              Tenant-Isolated Store Dashboard • Orders, Inventory, Returns, Weekly Reports &amp; AI Monitoring
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRunAbandonedCarts}
+            disabled={runningAbandoned}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-myntra-border bg-white px-3 py-1.5 text-xs font-bold text-myntra-ink hover:border-myntra-pink disabled:opacity-50"
+            title="Check abandoned carts for this store right now"
+          >
+            <Bell className="h-3.5 w-3.5 text-myntra-pink" />
+            {runningAbandoned ? 'Checking...' : 'Check Abandoned Carts'}
+          </button>
           <button
             type="button"
             onClick={loadDashboard}
@@ -276,6 +448,8 @@ export default function AdminDashboard({ onError }) {
         {[
           { id: 'orders', label: `Orders (${orders.length})`, icon: Package },
           { id: 'returns', label: `Returns (${returns.length})`, icon: RotateCcw },
+          { id: 'inventory', label: `Inventory (${products.length})`, icon: Boxes },
+          { id: 'weekly_report', label: 'Weekly Report', icon: FileBarChart2 },
           { id: 'chats', label: `AI Chat Monitor (${chats.length})`, icon: MessageSquare },
           { id: 'tools', label: `Tool Logs (${toolLogs.length})`, icon: Wrench },
           { id: 'analytics', label: 'Daily Analytics & Cost', icon: BarChart3 },
@@ -1106,6 +1280,303 @@ export default function AdminDashboard({ onError }) {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {/* 9. INVENTORY & BACK-IN-STOCK ALERTS (BONUS TASK 4) */}
+        {section === 'inventory' && (
+          <div className="space-y-5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-myntra-ink">
+                  Store Inventory &amp; Back-in-Stock Notifications
+                </h3>
+                <p className="text-xs text-myntra-muted">
+                  Updating any out-of-stock variant from 0 → &gt;0 automatically emails subscribed customers.
+                </p>
+              </div>
+              <span className="rounded-full bg-myntra-blush px-3 py-1 text-xs font-bold text-myntra-pink">
+                {stockAlerts.filter((a) => a.status === 'ACTIVE').length} Active Back-in-Stock Alert(s)
+              </span>
+            </div>
+
+            {/* Add Product Form */}
+            <form
+              onSubmit={handleCreateProduct}
+              className="grid grid-cols-2 gap-2 rounded-xl border border-myntra-border bg-myntra-surface/40 p-3 sm:grid-cols-8"
+            >
+              <input
+                type="text"
+                required
+                placeholder="Brand"
+                value={newProductForm.brand}
+                onChange={(e) => setNewProductForm((p) => ({ ...p, brand: e.target.value }))}
+                className="rounded-lg border border-myntra-border bg-white px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Product Name"
+                value={newProductForm.name}
+                onChange={(e) => setNewProductForm((p) => ({ ...p, name: e.target.value }))}
+                className="col-span-2 rounded-lg border border-myntra-border bg-white px-2.5 py-1.5 text-xs"
+              />
+              <select
+                value={newProductForm.category}
+                onChange={(e) => setNewProductForm((p) => ({ ...p, category: e.target.value }))}
+                className="rounded-lg border border-myntra-border bg-white px-2.5 py-1.5 text-xs font-semibold"
+              >
+                {['Shirts', 'T-Shirts', 'Jeans', 'Shoes', 'Dresses', 'Accessories'].map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                required
+                placeholder="Colour"
+                value={newProductForm.colour}
+                onChange={(e) => setNewProductForm((p) => ({ ...p, colour: e.target.value }))}
+                className="rounded-lg border border-myntra-border bg-white px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="number"
+                required
+                min="1"
+                placeholder="Price ₹"
+                value={newProductForm.price}
+                onChange={(e) => setNewProductForm((p) => ({ ...p, price: e.target.value }))}
+                className="rounded-lg border border-myntra-border bg-white px-2.5 py-1.5 text-xs"
+              />
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  required
+                  placeholder="Size"
+                  value={newProductForm.size}
+                  onChange={(e) => setNewProductForm((p) => ({ ...p, size: e.target.value }))}
+                  className="w-1/2 rounded-lg border border-myntra-border bg-white px-2 py-1.5 text-xs"
+                />
+                <input
+                  type="number"
+                  required
+                  min="0"
+                  placeholder="Qty"
+                  value={newProductForm.stock}
+                  onChange={(e) => setNewProductForm((p) => ({ ...p, stock: e.target.value }))}
+                  className="w-1/2 rounded-lg border border-myntra-border bg-white px-2 py-1.5 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={creatingProduct}
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-myntra-ink px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </form>
+
+            {products.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-myntra-border p-6 text-center text-xs text-myntra-muted">
+                No products in this store yet. Add your first product above!
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-myntra-border bg-myntra-surface/60 text-[11px] uppercase text-myntra-muted">
+                    <tr>
+                      <th className="px-3 py-2">Product</th>
+                      <th className="px-3 py-2">Category / Colour</th>
+                      <th className="px-3 py-2">Price</th>
+                      <th className="px-3 py-2">Sizes &amp; Live Stock Control</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-myntra-border">
+                    {products.map((p) => (
+                      <tr key={p.product_id} className="align-top">
+                        <td className="px-3 py-2.5">
+                          <p className="font-bold text-myntra-ink">
+                            #{p.product_id} • {p.brand} {p.name}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-myntra-muted">
+                          {p.category} • {p.colour}
+                        </td>
+                        <td className="px-3 py-2.5 font-bold">{formatINR(p.price)}</td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap gap-2">
+                            {p.variants.map((v) => (
+                              <div
+                                key={v.variant_id}
+                                className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${
+                                  v.stock === 0
+                                    ? 'border-red-200 bg-red-50/60'
+                                    : 'border-myntra-border bg-myntra-surface/40'
+                                }`}
+                              >
+                                <span className="font-bold text-myntra-ink">{v.size}</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={stockDrafts[v.variant_id] ?? String(v.stock)}
+                                  onChange={(e) =>
+                                    setStockDrafts((prev) => ({
+                                      ...prev,
+                                      [v.variant_id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-14 rounded border border-myntra-border bg-white px-1.5 py-0.5 text-center text-xs font-bold"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingVariantId === v.variant_id}
+                                  onClick={() =>
+                                    handleUpdateVariantStock(p.product_id, v.variant_id, v.stock)
+                                  }
+                                  className="rounded bg-myntra-pink px-2 py-0.5 text-[10px] font-bold text-white hover:bg-myntra-pinkDark disabled:opacity-50"
+                                >
+                                  Save
+                                </button>
+                                {v.active_stock_alerts > 0 && (
+                                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                                    {v.active_stock_alerts} waiting
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 10. WEEKLY STORE REPORT (BONUS TASK 6) */}
+        {section === 'weekly_report' && (
+          <div className="space-y-5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-myntra-ink">
+                  Weekly Store Performance &amp; AI Cost Report
+                </h3>
+                <p className="text-xs text-myntra-muted">
+                  Real 7-day PostgreSQL metrics strictly for {user?.store_name || `Store #${user?.store_id}`} •
+                  Emails go to <strong>{user?.email}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSendWeeklyReportNow}
+                disabled={sendingWeekly}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-myntra-pink px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-myntra-pinkDark disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sendingWeekly ? 'Sending report...' : 'Send now'}
+              </button>
+            </div>
+
+            {weeklyFeedback && (
+              <div
+                className={`rounded-xl border px-4 py-2.5 text-xs font-bold ${
+                  weeklyFeedback.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-red-200 bg-red-50 text-red-700'
+                }`}
+              >
+                {weeklyFeedback.message}
+              </div>
+            )}
+
+            {weeklyPreview && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  <KpiCard label="Customer Chats (7d)" value={weeklyPreview.total_chats} />
+                  <KpiCard label="AI Orders (7d)" value={weeklyPreview.ai_orders} accent="pink" />
+                  <KpiCard label="Total Returns (7d)" value={weeklyPreview.total_returns} />
+                  <KpiCard label="Human Handoffs (7d)" value={weeklyPreview.human_handoffs} accent="amber" />
+                  <KpiCard label="AI Tokens (7d)" value={weeklyPreview.total_ai_tokens.toLocaleString()} />
+                  <KpiCard
+                    label="Est. AI Cost (7d)"
+                    value={`$${Number(weeklyPreview.estimated_ai_cost_usd || 0).toFixed(6)}`}
+                    accent="pink"
+                  />
+                </div>
+                <div className="rounded-xl border border-myntra-border bg-myntra-surface/40 p-3 text-xs">
+                  <p className="font-bold text-myntra-ink">Top 3 Return Reasons (Last 7 Days)</p>
+                  {weeklyPreview.top_return_reasons && weeklyPreview.top_return_reasons.length > 0 ? (
+                    <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-myntra-ink">
+                      {weeklyPreview.top_return_reasons.map((r, idx) => (
+                        <li key={idx}>
+                          <span className="font-semibold">{r.reason}</span> — {r.count} return(s)
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="mt-1 text-myntra-muted">No returns recorded for this store in the last 7 days.</p>
+                  )}
+                  <p className="mt-2 text-[11px] text-myntra-muted">{weeklyPreview.cost_note}</p>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <h4 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-myntra-muted">
+                Sent Report History ({weeklyHistory.length})
+              </h4>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-myntra-border bg-myntra-surface/60 text-[11px] uppercase text-myntra-muted">
+                    <tr>
+                      <th className="px-3 py-2">Report</th>
+                      <th className="px-3 py-2">Trigger</th>
+                      <th className="px-3 py-2">Recipient</th>
+                      <th className="px-3 py-2">Metrics</th>
+                      <th className="px-3 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-myntra-border">
+                    {weeklyHistory.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-4 text-center text-myntra-muted">
+                          No weekly reports sent yet. Click <strong>Send now</strong> to generate and deliver one.
+                        </td>
+                      </tr>
+                    ) : (
+                      weeklyHistory.map((rep) => (
+                        <tr key={rep.report_id}>
+                          <td className="px-3 py-2 font-bold">
+                            #{rep.report_id} • {rep.period_key}
+                          </td>
+                          <td className="px-3 py-2">{rep.trigger_type}</td>
+                          <td className="px-3 py-2">{rep.recipient_email}</td>
+                          <td className="px-3 py-2 text-[11px] text-myntra-muted">
+                            {rep.total_chats} chats • {rep.ai_orders} AI orders • {rep.total_returns} returns •{' '}
+                            {rep.human_handoffs} handoffs • ${Number(rep.estimated_ai_cost_usd || 0).toFixed(5)}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                rep.delivery_status === 'SENT' || rep.delivery_status === 'LOGGED'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-red-100 text-red-700'
+                              }`}
+                            >
+                              {rep.delivery_status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}

@@ -114,6 +114,51 @@ This document records the **actual engineering issues** encountered while buildi
 
 ---
 
+---
+
+## Issue 9 (Critical): New Admin Registration Opened the Existing Store Instead of Creating a New Store
+
+- **Problem encountered:** Registering a brand-new admin account with new credentials logged the admin into the existing flagship store showing all existing orders, returns, chats, and analytics instead of creating an independent store.
+- **Root cause:**
+  1. The database had no `stores` table and no `store_id` foreign key on any operational table (`customers`, `admin_invitation_codes`, `products`, `carts`, `orders`, `returns`, `chat_logs`, `support_tickets`, `email_notifications`, `tool_execution_logs`, `ai_usage_logs`).
+  2. `POST /api/auth/admin/register` (`register_admin_service()` in `backend/app/services/auth_service.py`) only supported invitation-based admin signup against a single global `admin_invitation_codes` table and created `Customer(role="ADMIN")` with no tenant boundary.
+  3. Every `/api/admin/*` route in `backend/app/api/admin.py` and query in `backend/app/services/admin_service.py` returned all rows globally across PostgreSQL.
+- **How it was fixed:**
+  1. Created `stores` table (`backend/app/models/store.py`) and ran non-destructive migration `database/migrate_phase8_multistore_and_bonuses.py`, seeding Store `#1` (`Myntra AI Flagship Store`) to preserve 100% of existing data and adding indexed `store_id` columns across all 15 tenant tables.
+  2. Added dedicated **Create a New Store** registration (`POST /api/auth/store/register` / `register_new_store_service()`), which creates a brand-new `Store` record with a unique `store_id` and associates the new admin strictly with it.
+  3. Separated **Join Existing Store** (`POST /api/auth/admin/register`), validating that the invitation code belongs to a specific active store (`invite.store_id`) and never falling back to Store `#1`.
+  4. Enforced server-side `current_admin.store_id` / `current_customer.store_id` tenant scoping across all `/api/admin/*`, `/api/products/*`, cart, checkout, email, and AI tool calls (adding `store_id` to `FORBIDDEN_TOOL_ARGS` so AI/frontend cannot spoof tenant IDs).
+  5. Updated `AuthPage.jsx`, `Navbar.jsx`, and `AdminDashboard.jsx` to offer 5 distinct portals (`Customer Login`, `Customer Register` with store picker, `Admin Login`, `Create a New Store`, `Join Existing Store`) and display `store_name` + `Store #<id>`.
+- **Files changed:** `backend/app/models/store.py`, `database/migrate_phase8_multistore_and_bonuses.py`, `backend/app/models/*.py`, `backend/app/services/auth_service.py`, `backend/app/api/auth.py`, `backend/app/api/dependencies.py`, `backend/app/api/products.py`, `backend/app/repositories/product_repo.py`, `backend/app/services/product_service.py`, `backend/app/services/cart_service.py`, `backend/app/services/order_service.py`, `backend/app/services/email_service.py`, `backend/app/services/admin_service.py`, `backend/app/api/admin.py`, `backend/app/tools/shopping_tools.py`, `backend/app/services/agent_service.py`, `frontend/src/api/client.js`, `frontend/src/components/AuthPage.jsx`, `frontend/src/components/Navbar.jsx`, `frontend/src/components/AdminDashboard.jsx`, `frontend/src/App.jsx`.
+- **Tests performed:** `pytest tests/test_phase8_multistore_isolation.py -v` (**PASSED**, covering all 9 isolation scenarios) and `pytest tests/test_phase2_auth.py tests/test_requirement_f_safety.py -v` (**6/6 PASSED**, confirming zero regressions to Store `#1`).
+
+---
+
+## Issue 10: ORM Attribute, Check Constraint & Session Identity-Map Bugs Found During Phase 8 Testing
+
+- **Problem encountered:** Initial runs of `test_phase8_multistore_isolation.py` and `test_phase8_bonus_features.py` hit four concrete issues:
+  1. `Store` ORM model defined `Store.name` and `Store.owner_email`, while initial bonus services referenced `store.store_name` / `store.owner_customer_id`.
+  2. `admin_create_product_service` allowed arbitrary categories, triggering PostgreSQL `CheckViolation` on `ck_products_valid_category`.
+  3. With `expire_on_commit=False`, `size_help_service` read a stale in-session `Order.return_request == None` after `start_return_service`, and `abandoned_cart_service` risked stale `Cart.items`.
+  4. `WeeklyStoreReport` has `UNIQUE (store_id, period_key)`, which would block repeated manual "Send now" clicks if manual and scheduled triggers shared the same `period_key`.
+- **How it was fixed:**
+  1. Aligned all bonus services with exact `Store`, `AbandonedCartReminder`, and `WeeklyStoreReport` columns (`store.name`, `store.owner_email`, valid status constraints).
+  2. Added `VALID_CATEGORIES` validation in `admin_create_product_service` and a category dropdown in `AdminDashboard.jsx`.
+  3. Updated `size_help_service.py` to query `ReturnRequest` directly by `order_id` and added `.execution_options(populate_existing=True)` in `abandoned_cart_service.py`.
+  4. Namespaced `period_key` as `SCHEDULED-YYYY-Www` (strictly deduped per week) vs `MANUAL-YYYY-Www-<rand>` (allows on-demand manual sends while recording full history).
+- **Files changed:** `backend/app/services/size_help_service.py`, `backend/app/services/stock_alert_service.py`, `backend/app/services/abandoned_cart_service.py`, `backend/app/services/weekly_report_service.py`, `frontend/src/components/AdminDashboard.jsx`, `tests/test_phase8_multistore_isolation.py`, `tests/test_phase8_bonus_features.py`.
+- **Tests performed:** Re-ran `pytest tests/test_phase8_multistore_isolation.py tests/test_phase8_bonus_features.py -v` → **`6/6 PASSED (100%)`**.
+
+---
+
+## Issue 11: Windows Console UTF-8 Buffering & Transient Remote DB Drops During 37-Scenario Live Evals
+
+- **Problem encountered:** Running the extended 37-scenario live evaluation suite (including Telugu and Hindi prompts) buffered output on Windows and encountered a transient Supabase TCP drop mid-Scenario 13 (`server closed the connection unexpectedly`) plus two LLM category-filter omissions on Scenarios 5–6.
+- **How it was fixed:** Configured UTF-8 stdout (`sys.stdout.reconfigure(encoding="utf-8", errors="replace")`) and `flush=True` in `evals/run_30_scenarios.py`, and recorded the **actual observed** live score honestly (`32/37 PASSED | 5 FAILED (86.5%)`, with **`7/7 PASSED`** across all 3 Hindi/Telugu and 4 bonus feature evals) in `README.md` and `evals/live_30_evals_report.json`.
+- **Files changed:** `evals/run_30_scenarios.py`, `evals/live_30_evals_report.json`, `README.md`.
+
+---
+
 ## Remaining Known Issues / Honest Limitations
 
 1. **Render Free Tier Blocks Outbound SMTP Ports (`25`, `465`, `587`):**
